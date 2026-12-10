@@ -65,7 +65,24 @@
   .src { font-size: .84rem; color: var(--gray); margin-top: 28px; }
   .src ul { display: block; columns: 2 280px; font-size: .84rem; margin-top: 6px; }
   .src li { padding: 0 0 4px; } .src li::before { content: none; }
-  @media print { body { background: #fff; } .card, .tablewrap, .check { box-shadow: none; border: 1px solid #ccc; } header, .answer { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+  @page { size: A4 landscape; margin: 10mm; }
+  @media print {
+    * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    body { background: #fff; font-size: 14px; }
+    .wrap { max-width: none; padding: 0 0 12px; }
+    header { margin-bottom: 16px; padding: 18px 0 16px; } header .wrap { padding-left: 14px; padding-right: 14px; }
+    h2 { margin: 20px 0 8px; break-after: avoid; font-size: 1.25rem; }
+    .cards, .why { grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .pb { break-before: page; margin-top: 0; }
+    .need { grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .card, .sup, .why div, .need div, .answer, .check, tr { break-inside: avoid; }
+    .card, .tablewrap, .check, .sup, .why div, .need div { box-shadow: none; border: 1px solid #D3DBE8; }
+    .card { padding: 14px; gap: 7px; } .card h3 { font-size: 1.05rem; } .card ul { font-size: .86rem; gap: 5px; } .card p { font-size: .88rem; }
+    .check li { padding: 7px 0 7px 40px; } .check li::before { top: 7px; }
+    .tablewrap { overflow: visible; } table { min-width: 0; font-size: .78rem; } th, td { padding: 4px 8px; }
+    .answer { padding: 14px 20px; gap: 5px; } .answer h2 { font-size: 1.2rem; } .sup { padding: 12px 18px; margin-top: 10px; }
+    .src ul { columns: 3; } a { color: var(--link); }
+  }
 </style>
 </head>
 <body>
@@ -92,7 +109,7 @@
     <div><b>Avisar cómo salir</b>El enlace para dejar de recibir solo es obligatorio en envíos masivos de marketing (más de 5.000 al día), pero conviene incluir una frase.</div>
   </div>
 
-  <h2>Las opciones</h2>
+  <h2 class="pb">Las opciones</h2>
   <div class="cards">
     <article class="card rec">
       <span class="tag">Recomendada si el plan la trae</span>
@@ -158,7 +175,7 @@
     </article>
   </div>
 
-  <div class="sup">
+  <div class="sup pb">
     <h3>¿Y Supabase?</h3>
     <p>Puede <b>programar y disparar</b> los envíos (sus tareas programadas llaman a una función), pero la entrega la hace B o C. Su correo integrado es solo para inicio de sesión y permite 2 correos por hora. Además se reporta que las funciones no usan bien los puertos SMTP comunes, por eso se envía con una API por internet.</p>
   </div>
@@ -186,7 +203,7 @@
     <p>Para recordatorios automáticos más adelante: <b>B conectado a Supabase</b>, o <b>C en un subdominio</b> si prefieren no depender de una cuenta de Google.</p>
   </div>
 
-  <h2>Antes de enviar</h2>
+  <h2 class="pb">Antes de enviar</h2>
   <ul class="check">
     <li>Al redactar en Gmail, mira si aparece “Mail merge”. Así sabes si el plan la trae.</li>
     <li>Envíate una prueba a un Gmail personal. Abre el mensaje, ⋮ → “Mostrar original” y comprueba que SPF, DKIM y DMARC digan PASS.</li>

@@ -74,7 +74,7 @@
   <p class="lead">Se construyó y puso en marcha el sistema de postulaciones de los grants 2027 de Paystand.org: un formulario público, una base de datos segura, la conexión con Eva para leer y preclasificar cada postulación, y un dashboard para que el equipo vea todo lo que llega. Además se investigaron los siguientes pasos (recordatorios por correo, dominio y hosting) y se viajó a la cumbre para planear 2027, promover los grants y conectar con la comunidad.</p>
   <div class="stats">
     <div class="stat"><div class="n">59</div><div class="l">preguntas en el formulario</div></div>
-    <div class="stat"><div class="n">19+</div><div class="l">postulaciones completas recibidas (al 14 dic)</div></div>
+    <div class="stat"><div class="n">21</div><div class="l">postulaciones procesadas por Eva (9 dic)</div></div>
     <div class="stat"><div class="n">19</div><div class="l">países de origen de esas postulaciones</div></div>
     <div class="stat"><div class="n">15</div><div class="l">borradores guardados (25 nov)</div></div>
   </div>
@@ -88,7 +88,8 @@
       <li>Eva lee todas las postulaciones completas directamente de la base de datos (una vista creada a partir de su propio mapa de preguntas, cerrada al público) y descarga los adjuntos con su llave de servicio.</li>
       <li>Pruebas reales: ensayo completo con datos de la base (puntaje 85, verde) y, tras los cambios, otra prueba de punta a punta en entorno de prueba (puntaje 89/93, verde), con carpeta en Drive y sin tocar producción ni avisar a Slack.</li>
       <li>Correcciones al pipeline junto con el equipo técnico: un error de importación, coincidencias falsas por acentos en nombres, un contador por ambiente, candado de ejecución y reglas de semáforo.</li>
-      <li>Revisión de riesgos de lanzamiento: ningún dato de prueba en producción, avisos de Slack y cron de producción pendiente de crear.</li>
+      <li>Cambios de Eva en el periodo, según su propio registro: lectura desde la base de datos en lugar de Google Sheets (11 nov), nueva hoja de evaluación de 4 criterios (13 nov), contador por ambiente y candado de ejecución (18 nov), y la primera corrida de producción con 21 postulaciones procesadas y su paquete de revisión (9 dic).</li>
+      <li>Pendiente: crear el cron de producción (hoy se corre a mano) y revisar los envíos que no llegaron a completarse.</li>
     </ul>
   </div>
 
@@ -128,11 +129,9 @@
         <li>Se evaluó una ruta de bajo riesgo: un subdominio para el formulario, sin tocar los registros de correo ni el sitio actual.</li>
         <li>Pendiente: revisar con IT dónde están los correos de la fundación y quién maneja el DNS.</li>
       </ul>
+      <h3 style="margin-top:8px">Botón de donación</h3>
+      <ul><li>Investigación de opciones para incorporarlo a la página en 2027.</li></ul>
     </div>
-  </div>
-  <div class="area">
-    <h3>Botón de donación (plan 2027)</h3>
-    <p style="margin:0"><span class="ph">Completar: qué se investigó, opciones consideradas y conclusión</span></p>
   </div>
 
   <h2>Solución de problemas del formulario</h2>

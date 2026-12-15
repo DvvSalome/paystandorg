@@ -57,6 +57,15 @@
   th { font-size: .7rem; text-transform: uppercase; letter-spacing: .06em; color: var(--gray); background: #F0F4FB; font-weight: 600; }
   tr:last-child td { border-bottom: 0; } td:first-child { font-weight: 600; color: var(--navy); width: 38%; }
 
+  .time { background: var(--card); border-radius: 14px; padding: 12px 18px 10px; box-shadow: 0 1px 8px rgba(0,27,91,.07); break-inside: avoid; }
+  .trow { display: grid; grid-template-columns: 40% 1fr 58px; gap: 12px; align-items: center; padding: 5px 0; border-bottom: 1px solid var(--hair); }
+  .trow:last-of-type { border-bottom: 0; }
+  .trow .nm { font-size: .9rem; color: var(--text); line-height: 1.25; }
+  .trow .bar { height: 12px; background: var(--navy); border-radius: 0 6px 6px 0; min-width: 4px; }
+  .trow .h { font-weight: 700; color: var(--navy); text-align: right; font-size: .92rem; white-space: nowrap; }
+  .ttotal { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-top: 8px; padding-top: 8px; border-top: 2px solid var(--line); font-weight: 700; color: var(--navy); }
+  .cap { margin: 8px 0 0; font-size: .78rem; color: var(--gray); }
+  .chip { display: inline-block; background: var(--soft); color: var(--navy); border-radius: 999px; padding: 2px 10px; font-size: .8rem; font-weight: 600; margin-right: 6px; }
   .notes { margin-top: 22px; padding-top: 10px; border-top: 1px solid var(--line); font-size: .78rem; color: var(--gray); }
   .notes b { color: var(--text); }
 
@@ -134,7 +143,20 @@
     </ul>
   </div>
 
-  <h2><span class="n">03</span>Investigaciones</h2>
+  <h2><span class="n">03</span>En qué se fue el tiempo</h2>
+  <div class="time">
+    <div class="trow"><div class="nm">Formulario y servidor (base de datos, función y despliegues)</div><div><div class="bar" style="width:100%"></div></div><div class="h">≈ 7 h</div></div>
+    <div class="trow"><div class="nm">Eva: conexión, pruebas y revisiones</div><div><div class="bar" style="width:79%"></div></div><div class="h">≈ 5,5 h</div></div>
+    <div class="trow"><div class="nm">Página web de los grants (copia y formulario integrado)</div><div><div class="bar" style="width:29%"></div></div><div class="h">≈ 2 h</div></div>
+    <div class="trow"><div class="nm">Guardar y retomar, y arreglos del formulario</div><div><div class="bar" style="width:29%"></div></div><div class="h">≈ 2 h</div></div>
+    <div class="trow"><div class="nm">Dashboard del equipo</div><div><div class="bar" style="width:29%"></div></div><div class="h">≈ 2 h</div></div>
+    <div class="trow"><div class="nm">Investigaciones (correos, dominio y hosting)</div><div><div class="bar" style="width:7%"></div></div><div class="h">≈ 0,5 h</div></div>
+    <div class="trow"><div class="nm">Soporte y operación (casos de solicitantes, limpieza de pruebas)</div><div><div class="bar" style="width:4%"></div></div><div class="h">< 0,5 h</div></div>
+    <div class="ttotal"><span>Total estimado</span><span>≈ 19 h</span></div>
+    <p class="cap"><span class="chip">Viaje y cumbre: 5 días</span> Horas estimadas a partir del registro de actividad del proyecto (sesiones de trabajo y cambios guardados); no incluyen reuniones ni coordinación fuera de esas sesiones.</p>
+  </div>
+
+  <h2><span class="n">04</span>Investigaciones</h2>
   <div class="cols">
     <div class="card">
       <h3>Recordatorios por correo</h3>
@@ -155,7 +177,7 @@
     </div>
   </div>
 
-  <h2><span class="n">04</span>Problemas del formulario resueltos</h2>
+  <h2><span class="n">05</span>Problemas del formulario resueltos</h2>
   <table>
     <thead><tr><th>Problema</th><th>Solución</th></tr></thead>
     <tbody>
@@ -171,7 +193,7 @@
     </tbody>
   </table>
 
-  <h2><span class="n">05</span>Cumbre Global Bitcoin Circular Economies 2026</h2>
+  <h2><span class="n">06</span>Cumbre Global Bitcoin Circular Economies 2026</h2>
   <div class="card">
     <p><b>Participación:</b> del 17 al 21 de noviembre de 2026 (5 días), con asistencia a la cumbre en El Zonte, El Salvador. Participó activamente en el evento en el tema de economías circulares y se conectó con varias comunidades de Bitcoin de economía circular.</p>
     <p><b>Reuniones de planeación:</b> estuvo en las reuniones de planeación de todo el tema de AI, resolviendo dudas y planeando cómo seguir, y conversó e intercambió ideas con otros asistentes.</p>
@@ -180,7 +202,7 @@
     <p><b>Los grants durante la cumbre:</b> las primeras postulaciones (no de prueba) llegaron desde el 20 de noviembre, en plena cumbre.</p>
   </div>
 
-  <h2><span class="n">06</span>Próximos pasos</h2>
+  <h2><span class="n">07</span>Próximos pasos</h2>
   <div class="card star">
     <span class="tag">Acordado para 2027</span>
     <h3>Plan para la página de Paystand.org</h3>

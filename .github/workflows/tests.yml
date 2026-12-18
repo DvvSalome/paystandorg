@@ -36,6 +36,12 @@ jobs:
 
       - name: Question labels — Eva's copy of each application uses current wording
         run: node tests/question_labels.test.mjs
+      - name: Admin data (incl. Eva results)
+        run: node tests/admin.test.mjs
+      - name: Admin Export CSV columns
+        run: node tests/admin-export.test.mjs
+      - name: Edge Function imports
+        run: node tests/function-source.test.mjs
 
   python:
     runs-on: ubuntu-latest

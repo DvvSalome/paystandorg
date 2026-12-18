@@ -685,7 +685,7 @@
     h.appendChild(helpCard("Reading an application", ["Open Applications and click a row. Every question the applicant answered is shown, grouped by section (0 and A to K).", "Use the section list on the left to jump around. Previous and Next move through the applications in the order of your list.", "Attached documents open in a new tab with a link that expires after 5 minutes. Open the file again to get a fresh link."]));
     h.appendChild(helpCard("Finding things", ["The search box looks inside every answer, not only the organization name: try a country, a person, an email or a word from the project.", "Combine it with the stage, route, country and type filters. Remove a filter by clicking its tag.", "In Overview, click a country or an applicant type to see just those applications."]));
     h.appendChild(helpCard("What the labels mean", ["NEW: you have not opened that application yet on this browser.", "Initial / Established: the stage the form assigns from the answers to A1 and A2.", "New / Renewal: whether the applicant received a grant in 2026 (question A3)."]));
-    h.appendChild(helpCard("Export and print", ["Account menu (your initial, top right) → Export CSV downloads one row per application and one column per question. It respects the filters you have set.", "In an application, Print / PDF gives a clean copy to share with the committee."]));
+    h.appendChild(helpCard("Export and print", ["Account menu (your initial, top right) → Export CSV downloads one row per application and one column per question, plus Eva's colour, score and alerts when Eva has scored it. It respects the filters you have set.", "In an application, Print / PDF gives a clean copy to share with the committee."]));
     h.appendChild(helpCard("What is not here", "This dashboard shows what the applicants answered. Eva's pre-review of each application is in the intake Google Sheet, not here. The committee decides."));
     h.appendChild(helpCard("Access and privacy", ["Your code is personal. Do not share it: applications include identity documents and tax forms.", "The code is kept only while this tab is open. Sign out from the account menu when you finish on a shared computer.", "If you lose access or need a code, ask the person who manages the foundation's applications."]));
     m.appendChild(h);
@@ -702,6 +702,11 @@
       ["profile", function (a) { return a.profile || ""; }], ["route", function (a) { return a.route || ""; }]];
     FIELDS.forEach(function (f) { cols.push([f.id + " " + f.label, function (a) { return ans(a, f.id); }]); });
     cols.push(["files", function (a) { return a.files.map(function (x) { return x.question + ": " + x.name; }).join("; "); }]);
+    // Eva's result, when the server sends one (table eva_results). Empty cells mean Eva has not scored it yet.
+    function ev(a, k) { return a.eva && a.eva[k] !== null && a.eva[k] !== undefined ? a.eva[k] : ""; }
+    [["eva_color", "color"], ["eva_score", "score"], ["eva_color_by_score", "color_by_score"], ["eva_hard_gates", "hard_gates"],
+     ["eva_review_holds", "review_holds"], ["eva_info_notes", "info_notes"], ["eva_scored_at", "scored_at"], ["eva_scorecard", "version"]]
+      .forEach(function (c) { cols.push([c[0], function (a) { return ev(a, c[1]); }]); });
     var lines = [cols.map(function (c) { return csvCell(c[0]); }).join(",")], rows = filtered();
     rows.forEach(function (a) { lines.push(cols.map(function (c) { return csvCell(c[1](a)); }).join(",")); });
     var blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });

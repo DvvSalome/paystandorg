@@ -864,13 +864,41 @@ def get_existing_app_ids(sheets_api, spreadsheet_id):
 
 # ─── Grantee Registry ──────────────────────────────────────────────────────
 
-def load_grantee_registry():
-    """Load the grantee registry JSON (pre-populated from Master Tracker)."""
-    registry_path = CONFIG_DIR / "grantee_registry.json"
-    if registry_path.exists():
-        with open(registry_path) as f:
+def registry_path(env):
+    """
+    One registry file per environment (from Eva's server, 2026-11-16). Until
+    then both shared data/grantee_registry.json, so every test run added its
+    fictitious grantees to the file production reads: production would then
+    number real grantees after them, and could match a real applicant to a
+    test entry as a renewal.
+    """
+    if env not in ENVIRONMENTS:
+        raise ValueError(f"registry_path: unknown environment {env!r}")
+    if env == "production":
+        return CONFIG_DIR / "grantee_registry.json"
+    return CONFIG_DIR / f"grantee_registry.{env}.json"
+
+
+def load_grantee_registry(env="production"):
+    """Load the grantee registry JSON (pre-populated from Master Tracker).
+    A test run with no registry of its own starts from production's, read-only."""
+    path = registry_path(env)
+    if not path.exists() and env != "production":
+        path = registry_path("production")
+    if path.exists():
+        with open(path) as f:
             return json.load(f)
     return []
+
+
+def save_grantee_registry(env, registry):
+    """Write the registry of this environment only, atomically."""
+    path = registry_path(env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, 'w') as f:
+        json.dump(registry, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, path)
 
 
 def load_seguimiento_2027():
@@ -3069,7 +3097,7 @@ def step_ingest(sheets_api, drive_api, config, scorecard_cfg, run_id, trigger_ty
     wm_before = wm['last_timestamp']
 
     # Load grantee registry and seguimiento data
-    registry = load_grantee_registry()
+    registry = load_grantee_registry(config['active_env'])
     seguimiento = load_seguimiento_2027()
     listas = load_tracker_listas()
 
@@ -3338,9 +3366,9 @@ def step_ingest(sheets_api, drive_api, config, scorecard_cfg, run_id, trigger_ty
             "seg_matches": seg_matches
         }, f, indent=2, ensure_ascii=False)
 
-    # Save updated registry
-    with open(CONFIG_DIR / "grantee_registry.json", 'w') as f:
-        json.dump(registry, f, indent=2, ensure_ascii=False)
+    # Save updated registry (this environment's file only: a TEST run must
+    # never add its grantees to the registry production reads)
+    save_grantee_registry(config['active_env'], registry)
 
     warnings_list = []
     if new_grantees_created > 0:
@@ -4111,6 +4139,11 @@ def participant_numbers(text):
         if 1 < n < 1_000_000 and not is_year:
             out.append(n)
     return out
+
+
+def participant_counts_in_text(text):
+    """Name the server used before 2026-12-18; same as participant_numbers."""
+    return participant_numbers(text)
 
 
 def participant_checks(fields, e5_num):

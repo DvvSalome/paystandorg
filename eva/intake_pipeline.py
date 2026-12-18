@@ -30,6 +30,7 @@ import csv
 import io
 import json
 import os
+import math
 import re
 import sys
 import time
@@ -377,8 +378,9 @@ STAGE_SIGNALS = {
     # etapa bisagra de la metodología. Un proyecto que ya describe gente
     # cobrando en bitcoin, escrito en español, no podía alcanzarla: caía a
     # Awareness o a Local circulation, las únicas con vocabulario. Las cuatro
-    # quedan parejas (22 / 25 / 27 / 25) porque el empate se resuelve hacia la
-    # etapa más avanzada y el tamaño de la lista sesga el max().
+    # quedan parejas (22 / 25 / 27 / 25) porque el tamaño de la lista sesga el
+    # max(). Desde el 2026-12-17 el empate se resuelve hacia la etapa más
+    # temprana (P0 #2) y cada término tiene que empezar una palabra.
     "Awareness": [
         "workshop", "class", "classes", "curriculum", "training", "diploma",
         "course", "teach", "teaching", "literacy", "first wallet", "seminar",
@@ -502,6 +504,34 @@ BITCOIN_RULE_KEYWORDS = [
     "descargas", "wallets creadas", "valorização", "valorizacao",
     "aumento de preço", "aumento de preco",
 ]
+
+# The literal phrases above missed "wallet downloads will grow 300%", "the
+# bitcoin price gains" and "500 billeteras creadas" (hypothetical cases,
+# 2026-12-17). The same rule as patterns, in English, Spanish and Portuguese.
+BITCOIN_RULE_PATTERNS = [
+    (r"\bprice (?:gains?|increases?|appreciation|rises?|goes up|will (?:rise|increase|go up))",
+     "price gains"),
+    (r"\b(?:wallet|app) downloads?\b|\bdownloads? of (?:the |our )?(?:wallet|app)",
+     "downloads"),
+    (r"\b(?:number of|count of) (?:wallets|downloads|accounts)\b", "wallet count"),
+    (r"\bwallets? (?:created|opened|downloaded|installed)\b", "wallets created"),
+    (r"\b(?:billeteras|carteiras) (?:creadas|abiertas|descargadas|criadas|abertas|baixadas)\b",
+     "wallets created"),
+    (r"\bn[uú]mero de (?:billeteras|carteiras|descargas|downloads)\b", "wallet count"),
+    (r"\b(?:subida|aumento|alza) del? precio del? (?:bitcoin|btc)\b", "price gains"),
+    (r"\bprecio del? (?:bitcoin|btc) (?:sube|subir[aá]|aumenta|aumentar[aá])\b", "price gains"),
+    (r"\bvolumen de transacciones\b|\bvolume de transa[cç][oõ]es\b", "transaction volume"),
+]
+
+
+def bitcoin_rule_hits(corpus):
+    """The phrases and patterns of the Bitcoin rule found in `corpus`."""
+    low = (corpus or "").lower()
+    hits = [k for k in BITCOIN_RULE_KEYWORDS if k in low]
+    for pat, label in BITCOIN_RULE_PATTERNS:
+        if re.search(pat, low) and label not in hits:
+            hits.append(label)
+    return hits
 
 # Generic beneficiary terms that do not count as specificity (E6).
 GENERIC_BENEFICIARY_TERMS = [
@@ -1118,6 +1148,8 @@ def fetch_application_files(app_id, supabase_cfg):
     return payload
 
 
+
+
 def document_file_name(app_id, question, file_name):
     base = re.sub(r"[\\/\x00-\x1f]", "_", os.path.basename(str(file_name or "file")))
     return f"{app_id} · {question} · {base[:120]}"
@@ -1220,6 +1252,18 @@ FLAG_EXPLANATIONS = {
     "nonsense_copy_paste": "Two different questions have the same answer.",
     "nonsense_text_in_number": "A number field contains text.",
     "nonsense_invalid_email": "An email address is not valid.",
+    "grant_funded_sats": "The grant would pay participants in sats (rewards, incentives, stipends); check it is not buying the adoption it reports. Holds GREEN at YELLOW.",
+    "participants_look_like_team": "E5 is 5 or fewer, which reads like the team rather than the participants. Holds GREEN at YELLOW.",
+    "high_risk_jurisdiction": "The organization or the project is in a sanctioned or high-risk place; check before funding. Holds GREEN at YELLOW.",
+    "prior_grant_discrepancy": "A3 says no prior grant, but the application says Paystand funded them before. Holds GREEN at YELLOW.",
+    "renewal_without_results": "A renewal gives a plan instead of the 2026 baseline or results. Holds GREEN at YELLOW.",
+    "documents_missing": "A required document is missing or could not be read; verify documents. Holds GREEN at YELLOW.",
+    "participant_count_mismatch": "The text counts far more people than E5 (information).",
+    "template_text": "An answer still holds the form's placeholder or instruction text (information).",
+    "measure_pillar_mismatch": "The main measure (F1) belongs to a different pillar than the project's (information).",
+    "partners_not_named": "E8 mentions partners or merchants but names none (information).",
+    "for_profit_applicant": "The applicant is a company or social enterprise, not an NGO (information).",
+    "same_person_multiple_apps": "The same legal representative or contact appears in another application (information).",
 }
 
 
@@ -1257,7 +1301,8 @@ def assessment_html(app, board_url=""):
     hold = sc.get("Semaforo_Hold", "")
     h.append("<h2>1. Summary</h2><ul>")
     h.append(f"<li><b>Traffic light: {_html(sc.get('Semaforo', ''))}</b>"
-             + (f" — held red by: {_html(hold)}" if hold else "") + "</li>")
+             + (f" — held red by: {_html(hold)}" if hold and sc.get('Semaforo') == 'RED'
+                else f" — to check before green: {_html(hold)}" if hold else "") + "</li>")
     h.append(f"<li>By score alone: {_html(sc.get('Semaforo_By_Score', ''))}, "
              f"{_html(sc.get('Total_Normalized', ''))} / 100"
              f" (raw {_html(sc.get('Total_Score', ''))} of {_html(sc.get('Score_Max_Available', ''))} available)</li>")
@@ -1613,8 +1658,15 @@ def download_supabase_doc(value, supabase_cfg=None, timeout=60):
         if not path or path.startswith("/") or ".." in path.split("/"):
             raise ValueError("unsafe storage path: %r" % path[:80])
         if supabase_cfg is None:
-            cfg_file = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                    "data", "intake_sheets_config.json")
+            # Same config the rest of the pipeline reads (CONFIG_DIR); the
+            # folder next to this file is only a fallback. Reading just the
+            # local one left every document PENDING when the script ran from
+            # a repo checkout, so every application came out yellow.
+            cfg_file = CONFIG_DIR / "intake_sheets_config.json"
+            if not cfg_file.exists():
+                cfg_file = os.path.join(
+                    os.path.dirname(os.path.abspath(__file__)),
+                    "data", "intake_sheets_config.json")
             with open(cfg_file, encoding="utf-8") as fh:
                 supabase_cfg = (json.load(fh).get("ingest") or {}).get(
                     "supabase", {})
@@ -1713,7 +1765,10 @@ def fetch_supabase_rows(cfg, since_ts=None):
 
     query = f"{url}/rest/v1/{table}?select=*&order={ts_col}.asc&limit={page}"
     if since_ts:
-        query += f"&{ts_col}=gt.{urllib.parse.quote(str(since_ts))}"
+        # gte, not gt: the view keeps seconds only, so two rows finalized in
+        # the same second as the mark lost the second one. A row seen twice
+        # is skipped as a replay (same ID, same timestamp).
+        query += f"&{ts_col}=gte.{urllib.parse.quote(str(since_ts))}"
 
     req = urllib.request.Request(query, headers={
         "apikey": key,
@@ -1830,6 +1885,16 @@ def get_existing_app_timestamps(sheets_api, spreadsheet_id):
         return {}
 
 
+def _max_app_seq(app_ids):
+    """Highest NNNN in APP-2027-NNNN[-x] among the IDs given (0 if none)."""
+    best = 0
+    for a in app_ids or ():
+        m = re.match(r"APP-2027-(\d+)", str(a))
+        if m:
+            best = max(best, int(m.group(1)))
+    return best
+
+
 def generate_app_id(seq):
     return f"APP-2027-{seq:04d}"
 
@@ -1915,8 +1980,12 @@ def normalize_timestamp(ts):
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), None
-        except:
-            return ts + ("Z" if not ts.endswith("Z") else ""), None
+        except ValueError:
+            # Looks like ISO but is not a real date (month 13, day 40): keep
+            # the text so the row keeps its identity, but say so instead of
+            # passing it on as a valid timestamp.
+            return (ts + ("Z" if not ts.endswith("Z") else ""),
+                    f"invalid date in ISO timestamp: '{ts[:50]}'")
     
     # 2. Google Sheets serial number (float days since 1899-12-30)
     try:
@@ -2018,8 +2087,18 @@ def parse_number(value):
         return None, False
     try:
         # Remove currency symbols, commas, spaces
-        cleaned = re.sub(r'[$,\s]', '', str(value))
-        return float(cleaned), True
+        raw = re.sub(r'[$\s]', '', str(value))
+        # "1.200" and "2.000,50" are written the Spanish way (review, 2026-12-17).
+        if re.fullmatch(r'\d{1,3}(?:\.\d{3})+(?:,\d+)?', raw):
+            raw = raw.replace('.', '').replace(',', '.')
+        elif re.fullmatch(r'\d+,\d{1,2}', raw):
+            raw = raw.replace(',', '.')
+        cleaned = raw.replace(',', '')
+        n = float(cleaned)
+        if not math.isfinite(n):
+            # "1e400" is inf; a non-finite number broke scoring and the write.
+            return None, False
+        return n, True
     except (ValueError, TypeError):
         return None, False
 
@@ -2042,11 +2121,29 @@ _MONTH_WORDS = (
 )
 
 
+_ES_MONTHS = {
+    "enero": "january", "febrero": "february", "marzo": "march",
+    "abril": "april", "mayo": "may", "junio": "june", "julio": "july",
+    "agosto": "august", "septiembre": "september", "setiembre": "september",
+    "octubre": "october", "noviembre": "november", "diciembre": "december",
+}
+
+
 def _parse_one_date(token):
-    """Parse a single date token. Returns a date or None."""
+    """Parse a single date token. Returns a date or None.
+
+    Spanish month names ("15 enero 2027", "15 de enero de 2027") are read as
+    well: strptime only knows English names, so they used to fail and the
+    project duration came out empty."""
     token = token.strip().strip(',').strip()
     if not token:
         return None
+    low = re.sub(r'\bde\b', ' ', token.lower())
+    for es, en in _ES_MONTHS.items():
+        low = re.sub(r'\b' + es + r'\b', en, low)
+    low = re.sub(r'\s+', ' ', low).strip()
+    if low != token.lower():
+        token = low
     for fmt in _DATE_FORMATS:
         try:
             return datetime.strptime(token, fmt).date()
@@ -2077,15 +2174,16 @@ def parse_date_pair(value):
 
     if len(candidates) < 2:
         numeric = re.findall(r'\b\d{1,2}[/-]\d{1,2}[/-]\d{4}\b', text)
-        candidates.extend(n for n in numeric if n not in candidates)
+        # A one-day project repeats the same date: keep both.
+        candidates.extend(n for n in numeric if n not in iso)
 
     if len(candidates) < 2:
         worded = re.findall(
             r'\b(?:' + _MONTH_WORDS + r')\s+\d{1,2},?\s+\d{4}\b'
-            r'|\b\d{1,2}\s+(?:' + _MONTH_WORDS + r')\s+\d{4}\b',
+            r'|\b\d{1,2}\s+(?:de\s+)?(?:' + _MONTH_WORDS + r')\s+(?:de\s+|del\s+)?\d{4}\b',
             text, re.IGNORECASE,
         )
-        candidates.extend(w for w in worded if w not in candidates)
+        candidates.extend(w for w in worded if w not in iso)
 
     parsed = []
     for c in candidates:
@@ -2095,6 +2193,26 @@ def parse_date_pair(value):
         if len(parsed) == 2:
             break
 
+    # "03/04/2027 - 02/05/2027" reads day-first. If that puts the end before
+    # the start, or one date only works month-first, read both month-first,
+    # so the pair is read the same way and the duration is not negative.
+    nums = [c for c in candidates if re.fullmatch(r'\d{1,2}[/-]\d{1,2}[/-]\d{4}', c.strip())]
+    if len(nums) >= 2 and nums[:2] == candidates[:2]:
+        def _both(fmt_sep):
+            out = []
+            for c in nums[:2]:
+                sep = "/" if "/" in c else "-"
+                try:
+                    out.append(datetime.strptime(c.strip(), fmt_sep.replace("/", sep)).date())
+                except ValueError:
+                    return None
+            return out
+        dm, md = _both("%d/%m/%Y"), _both("%m/%d/%Y")
+        if dm and dm[1] >= dm[0]:
+            parsed = dm
+        elif md and md[1] >= md[0]:
+            parsed = md
+
     if len(parsed) < 2:
         return None, None, None
 
@@ -2103,6 +2221,62 @@ def parse_date_pair(value):
     if end.day < start.day:
         months -= 1
     return start.isoformat(), end.isoformat(), months
+
+
+# The people words of #6, repeated here because strip_dates is defined first.
+_PEOPLE_WORDS_LATE = (
+    r"(?:participants?|people|persons?|learners?|students?|women|men|youths?|"
+    r"merchants?|vendors?|traders?|farmers?|teachers?|families|households?|"
+    r"members?|beneficiar(?:y|ies)|artisans?|entrepreneurs?|participantes?|"
+    r"personas?|mujeres|j[oó]venes|comerciantes?|estudiantes?|familias|"
+    r"miembros?|beneficiarios?|vendedor(?:es|as)?|agricultor(?:es|as)?|"
+    r"artesan(?:os|as)|emprendedor(?:es|as)|hogares|pessoas|mulheres|jovens|"
+    r"fam[ií]lias|estudantes|membros|benefici[aá]rios|empreendedor(?:es|as)|"
+    r"artes[aã]os|lojistas)")
+
+
+def strip_dates(text):
+    """Remove years, numeric dates, quarters and day-of-month around month
+    names, so what is left holds only real quantities (P0 #3)."""
+    t = str(text or "")
+    month = r'(?:' + _MONTH_WORDS + r')'
+    t = re.sub(r'\b\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b', ' ', t)
+    t = re.sub(r'\b\d{4}-\d{2}-\d{2}\b', ' ', t)
+    # The month word has to end there: "30 market vendors" is 30 vendors,
+    # not "30 mar" (review, 2026-12-17).
+    t = re.sub(r'\b\d{1,2}(?:st|nd|rd|th|º|°)?\s+(?:de\s+|of\s+)?' + month + r'(?![a-záéíóúñ])',
+               ' ', t, flags=re.IGNORECASE)
+    t = re.sub(r'\b' + month + r'\s+\d{1,2}(?:st|nd|rd|th)?\b', ' ', t, flags=re.IGNORECASE)
+    # "2000 merchants" is a count; "in 2027" and "2027 families will" after
+    # a preposition are years.
+    t = re.sub(r'(?<![\d.,])\b(?:19|20)\d{2}\b(?!\s+(?:[a-záéíóúñ-]+\s+)?' + _PEOPLE_WORDS_LATE + r'\b)',
+               ' ', t, flags=re.IGNORECASE)
+    t = re.sub(r'\b(?:in|en|em|by|for|para|hasta|until|since|desde|de|of|del|year|año|ano)\s+(?:19|20)\d{2}\b',
+               ' ', t, flags=re.IGNORECASE)
+    t = re.sub(r'\bQ[1-4]\b', ' ', t, flags=re.IGNORECASE)
+    return t
+
+
+def has_real_number(text):
+    """True when text holds a number that is not a year or a date."""
+    return bool(re.search(r'\d', strip_dates(text)))
+
+
+# Results that count activity (people taught, items published) rather than an
+# economic change. They still score, but a reviewer should see the difference.
+_OUTPUT_TERMS = ["taught", "trained", "teach", "graduate", "complete the course",
+                 "workshops", "episodes", "publish", "translat", "contributors",
+                 "educators", "will be study", "study and teach", "enseñad",
+                 "capacitad", "formad", "talleres", "publicar"]
+_ECONOMIC_TERMS = ["pay", "paid", "payment", "receive", "accept", "transact",
+                   "earn", "save", "saving", "sell", "spend", "trade", "income",
+                   "remit", "pago", "recib", "acept", "ahorr", "vend", "ingreso",
+                   "transacci", "cobr"]
+
+
+def e7_is_output(text):
+    low = str(text or "").lower()
+    return _has_any(low, _OUTPUT_TERMS) and not _has_any(low, _ECONOMIC_TERMS)
 
 
 def result_formula_parts(value):
@@ -2117,7 +2291,9 @@ def result_formula_parts(value):
         return False, False
     text = str(value)
 
-    has_quantity = bool(re.search(r'\d+\s*%|\b\d[\d,.]*\b', text))
+    # P0 #3: a year or a calendar date is not a quantity. "By October 31,
+    # 2027, communities will have a leadership core" counted as measurable.
+    has_quantity = bool(re.search(r'\d+\s*%|\b\d[\d,.]*\b', strip_dates(text)))
 
     has_date = bool(
         re.search(r'\b(19|20)\d{2}\b', text)
@@ -2176,7 +2352,7 @@ def match_a2_range(value, accepted):
     return False
 
 
-def _count_signals(text, signals):
+def _count_signals(text, signals, word_start=False):
     """
     Return (hit_count, matched_terms) for signal terms present in text.
 
@@ -2199,7 +2375,13 @@ def _count_signals(text, signals):
     Found by B1 over the real grantee registry, 2026-11-11.
     """
     low = (text or "").lower()
-    hits = [s for s in signals if s in low]
+    if word_start:
+        # 2026-12-17 (test_marisa_fixes): "shop" was found inside "workshop",
+        # so a training-only answer counted as Local circulation. A term now
+        # has to start a word; stems such as "transacci" still match.
+        hits = [s for s in signals if re.search(r"(?<![\w])" + re.escape(s), low)]
+    else:
+        hits = [s for s in signals if s in low]
     maximal = [s for s in hits
                if not any(s != other and s in other for other in hits)]
     return len(maximal), maximal
@@ -2320,51 +2502,99 @@ def infer_pillar(fields):
     )
 
 
+_NO_BASELINE = re.compile(
+    r"^\s*(?:0+(?:\s*%)?(?:\b|$)|none\b|zero\b|n/?a\b|no\b|not yet\b|nobody\b|"
+    r"aun no\b|aún no\b|todavia no\b|todavía no\b|ningun|ningún|nadie\b|"
+    r"ainda nao\b|ainda não\b|nenhum)",
+    re.IGNORECASE)
+
+
+def _strip_form_date(text):
+    """The form appends ' @ YYYY-MM-DD' to F2; it is metadata, not evidence."""
+    return re.sub(r"\s*@\s*\d{4}-\d{2}-\d{2}\s*$", "", str(text or "")).strip()
+
+
+def f2_is_plan(f2):
+    """F2 answered with a plan to collect a baseline instead of a value."""
+    t = _strip_form_date(f2).lower()
+    return bool(re.match(r"^(plan\b|plan:|we will|we plan|will collect|planeamos|"
+                         r"vamos a|se levantar|recolectaremos|vamos)", t))
+
+
+def f2_is_zero(f2):
+    """F2 says there is no baseline yet: empty, 0, 'none', 'not yet', 'aún no'..."""
+    t = _strip_form_date(f2)
+    if not t:
+        return True
+    if _NO_BASELINE.match(t):
+        # "0.5 BTC", "No. of merchants: 45", "None of the 30 shops", "N/A - 200
+        # members" say there IS a figure (review, 2026-12-17).
+        low = t.lower().lstrip()
+        if re.match(r"0+[.,]\d", low):
+            return False
+        if re.match(r"(no\.|none of|no obstante|n/?a\s*[-:–,])", low) and \
+                re.search(r"[1-9]", strip_dates(t)):
+            return False
+        return True
+    low = t.lower()
+    return bool(re.search(r"\b(yet|todav[ií]a|a[uú]n)\b", low)
+                and re.search(r"\b(no|not|ning[uú]n|nadie)\b", low)
+                and not re.search(r"[1-9]", low))
+
+
 def infer_stage(fields):
     """
-    Infer the community's position on the resilience path.
+    Infer the community's position on the resilience path TODAY.
 
-    E5 (stage today) and E6 (target stage) were removed 2026-11-09 because a
-    self-declared stage is gameable. Eva reads the evidence instead, across
-    E1 + E4 + E8 + E9 + F1 + F2 + F3.
+    P0 #2 (2026-12-17): only CURRENT evidence counts — F2 (baseline), F5
+    (prior results) and E4 (the barrier as it is now). E1, E8, E9, F1 and F3
+    describe the plan and the target; reading them made "Paying; Receiving
+    payments" (E9 checkboxes of planned uses) push 32 of 36 applications into
+    Useful adoption. Marisa corrected the stage in 7 of the 21 she reviewed.
 
-    Later stages win ties: a project describing merchants accepting Bitcoin
-    will also mention workshops, and the furthest-along evidence is the
-    better description of where the community actually is.
+    An F2 of 0, empty or "not yet" means nobody uses Bitcoin yet: Awareness.
+    Ties now go to the EARLIER stage: overstating where a community is hides
+    the jump the project is promising.
 
     Returns (stage_or_None, justification, per_stage_scores).
     """
+    f2 = fields.get("F2", "") or ""
     corpus = " ".join([
-        fields.get("E1", "") or "",
+        _strip_form_date(f2) if not f2_is_plan(f2) else "",
+        fields.get("F5", "") or "",
         fields.get("E4", "") or "",
-        fields.get("E8", "") or "",
-        fields.get("E9", "") or "",
-        fields.get("F1", "") or "",
-        fields.get("F2", "") or "",
-        fields.get("F3", "") or "",
     ])
 
     scores = {}
     matched = {}
     for stage, signals in STAGE_SIGNALS.items():
-        n, hits = _count_signals(corpus, signals)
+        n, hits = _count_signals(corpus, signals, word_start=True)
         scores[stage] = n
         matched[stage] = hits
+    detail = ", ".join(f"{s}={scores[s]}" for s in VALID_STAGES)
+
+    if f2_is_zero(f2):
+        return ("Awareness",
+                "Awareness (F2 baseline is 0 or not yet: no current Bitcoin use). "
+                f"Signal counts — {detail}",
+                scores)
 
     present = [s for s in VALID_STAGES if scores.get(s, 0) > 0]
     if not present:
-        return None, "No resilience-path signals found in E1/E4/E8/E9/F1-F3", scores
+        if f2_is_plan(f2):
+            return ("Awareness",
+                    "Awareness (F2 is a plan and F2/F5/E4 show no current use). "
+                    f"Signal counts — {detail}",
+                    scores)
+        return None, f"No current-use signals found in F2/F5/E4. Signal counts — {detail}", scores
 
     top = max(scores[s] for s in present)
-    # VALID_STAGES is ordered Awareness → Resilience; take the furthest along
-    # among those tied at the top.
-    best = [s for s in VALID_STAGES if scores.get(s, 0) == top][-1]
-
-    detail = ", ".join(f"{s}={scores[s]}" for s in VALID_STAGES)
+    # Earliest stage among those tied at the top.
+    best = [s for s in VALID_STAGES if scores.get(s, 0) == top][0]
     return (
         best,
-        f"{best} ({scores[best]} signals: {', '.join(matched[best][:5])}). "
-        f"Signal counts — {detail}",
+        f"{best} ({scores[best]} current-use signals in F2/F5/E4: "
+        f"{', '.join(matched[best][:5])}). Signal counts — {detail}",
         scores,
     )
 
@@ -2383,6 +2613,26 @@ def has_consecutive_consonants(text, min_count=8):
         else:
             consecutive = 0
     return False
+
+
+_VOWELS = set("aeiouyáéíóúàâêôãõü")
+
+
+def looks_like_random_words(text, min_words=3, share=0.4):
+    """Keyboard mashing written as separate words ("asdkjh qwlekj zxmcnb"),
+    which has_consecutive_consonants misses because no run reaches 8. A word
+    counts as random when it has no vowel or 5+ consonants in a row; numbers,
+    acronyms, emails and links are skipped (hypothetical cases, 2026-12-17)."""
+    words = [w for w in re.findall(r"[^\W\d_]{4,}", str(text or ""))
+             if not w.isupper()]
+    if len(words) < min_words:
+        return False
+    odd = 0
+    for w in words:
+        lw = w.lower()
+        if not any(c in _VOWELS for c in lw) or re.search(r"[^aeiouyáéíóúàâêôãõü]{5,}", lw):
+            odd += 1
+    return odd >= min_words and odd >= share * len(words)
 
 
 def has_repeated_text(text, min_repeats=3):
@@ -2408,6 +2658,12 @@ def download_ofac_sdn():
     Returns tuple: (entries list, metadata dict).
     entries = [(name, country), ...]
     metadata = {source, download_date, entry_count, cache_path, cache_age_days}
+
+    Each entry is (name, program, sdn_type). Column 3 of sdn.csv is the
+    SANCTIONS PROGRAM (IRAN, DPRK4...), not a country; column 2 is the entry
+    type ("individual", "vessel", "aircraft", or "-0-" for an entity). The type
+    was dropped until 2026-12-17, so one-word ship names were screened as if
+    they were people or organizations (P0 #1).
     """
     metadata = {
         "source": OFAC_SDN_URL,
@@ -2430,8 +2686,7 @@ def download_ofac_sdn():
             metadata["download_date"] = datetime.fromtimestamp(cache_mtime).strftime("%Y-%m-%d")
             with open(OFAC_CACHE_PATH, 'r', encoding='utf-8', errors='replace') as f:
                 reader = csv.reader(f)
-                entries = [(row[1].strip(), row[3].strip() if len(row) > 3 else "")
-                           for row in reader if len(row) > 1 and row[1] and row[1] != "-0- "]
+                entries = _parse_sdn_rows(reader)
             metadata["entry_count"] = len(entries)
             print(f"  [OFAC] Using cached SDN list ({len(entries)} entries, {metadata['cache_age_days']}d old, downloaded {metadata['download_date']})")
             return entries, metadata
@@ -2450,8 +2705,7 @@ def download_ofac_sdn():
 
     # Parse and return
     reader = csv.reader(io.StringIO(data.decode('utf-8', errors='replace')))
-    entries = [(row[1].strip(), row[3].strip() if len(row) > 3 else "")
-               for row in reader if len(row) > 1 and row[1] and row[1] != "-0- "]
+    entries = _parse_sdn_rows(reader)
 
     metadata["download_date"] = download_dt.strftime("%Y-%m-%d")
     metadata["entry_count"] = len(entries)
@@ -2459,6 +2713,24 @@ def download_ofac_sdn():
     metadata["cache_age_days"] = 0
     print(f"  [OFAC] Downloaded {len(entries)} SDN entries (fresh, {metadata['download_date']})")
     return entries, metadata
+
+
+def _parse_sdn_rows(reader):
+    """sdn.csv rows -> [(name, program, sdn_type)]; '-0-' means empty."""
+    def cell(row, i):
+        v = row[i].strip() if len(row) > i else ""
+        return "" if v == "-0-" else v
+    return [(cell(row, 1), cell(row, 3), cell(row, 2).lower())
+            for row in reader if len(row) > 1 and cell(row, 1)]
+
+
+# Entry types that are never a person or an organization applying for a grant.
+OFAC_SKIP_TYPES = {"vessel", "aircraft"}
+# Words too common to count toward a partial match on their own.
+_OFAC_STOPWORDS = {"the", "of", "and", "de", "la", "el", "del", "los", "las",
+                   "y", "for", "a", "an", "in", "on", "s", "co", "inc", "ltd",
+                   "llc", "sa", "fundacion", "foundation", "company", "group",
+                   "association", "asociacion", "organization", "bitcoin"}
 
 
 def _ofac_norm(text):
@@ -2474,38 +2746,76 @@ def _ofac_norm(text):
 
 
 def check_ofac(name, sdn_entries):
-    """Check a name against OFAC SDN list. Returns (match: bool, details: str)."""
+    """
+    Screen a name against the OFAC SDN list.
+
+    Returns (match, details, level):
+      level "YES"    — exact name, or every word of a 2+-word entry is in the
+                       name (any order). Hard gate: holds the semáforo RED.
+      level "REVIEW" — a partial match a person should look at: a 2+-word entry
+                       with most of its words in the name, or a one-word entry
+                       that is a whole word of the name. Soft hold: YELLOW.
+      level ""       — no match.
+    `match` is True only for "YES", so older callers keep their meaning.
+
+    Whole words only (P0 #1, 2026-12-17). The substring rule this replaces
+    flagged 4 of 4 OFAC hits in the 2027 batch as false positives: one-word
+    SDN entries (ships) found inside ordinary names (a ship called "MARELLA"
+    would match "Isamarella"). Vessels and aircraft are skipped: they cannot apply.
+    """
     if not name or not sdn_entries:
-        return False, ""
+        return False, "", ""
 
     norm_name = _ofac_norm(name)
     if not norm_name or len(norm_name) < 3:
-        return False, ""
+        return False, "", ""
     name_tokens = set(norm_name.split())
+    review = ""
 
-    for sdn_name, sdn_country in sdn_entries:
+    for entry in sdn_entries:
+        sdn_name = entry[0]
+        sdn_country = entry[1] if len(entry) > 1 else ""
+        sdn_type = (entry[2] if len(entry) > 2 else "").lower()
+        if sdn_type in OFAC_SKIP_TYPES:
+            continue
         norm_sdn = _ofac_norm(sdn_name)
         if not norm_sdn:
             continue
+        label = f"'{sdn_name}' ({sdn_country}{', ' + sdn_type if sdn_type else ''})"
 
-        # Same words in another order. People are listed "LAST, First", so
-        # "Jose Ramirez Nunez" against "RAMIREZ NUNEZ, Jose" never matched by
-        # string. Every word of a 2+-word SDN entry present in the name is a
-        # match; a false positive costs a manual review, a miss costs more.
+        # Exact match (after accents and punctuation are removed)
+        if norm_name == norm_sdn:
+            return True, f"EXACT match: {label}", "YES"
+
+        # Same words in another order. People are listed "LAST, First".
         sdn_tokens = set(norm_sdn.split())
         if len(sdn_tokens) >= 2 and sdn_tokens <= name_tokens:
-            return True, f"WORDS match: '{sdn_name}' ({sdn_country})"
+            return True, f"WORDS match: {label}", "YES"
 
-        # Exact match
-        if norm_name == norm_sdn:
-            return True, f"EXACT match: '{sdn_name}' ({sdn_country})"
+        # A one-word ENTITY (not a person, ship or plane) of 5+ letters that
+        # is a whole word of the name is a hard match: "Hamas Relief
+        # Committee". The 2027 false positives were ships found INSIDE words,
+        # which whole words and the vessel skip already rule out. (Review,
+        # 2026-12-17: as REVIEW this was hidden under a yellow score.)
+        if (len(sdn_tokens) == 1 and len(norm_sdn) >= 5 and sdn_type in ("", "entity", "-0-")
+                and norm_sdn not in _OFAC_STOPWORDS and norm_sdn in name_tokens):
+            return True, f"WORD match (one-word entity): {label}", "YES"
 
-        # Substring match (only for names >= 5 chars to avoid false positives)
-        if len(norm_name) >= 5 and len(norm_sdn) >= 5:
-            if norm_name in norm_sdn or norm_sdn in norm_name:
-                return True, f"SUBSTRING match: '{sdn_name}' ({sdn_country})"
+        if review:
+            continue
+        # Partial: most of the meaningful words of a multi-word entry.
+        meaningful = {t for t in sdn_tokens if t not in _OFAC_STOPWORDS and len(t) >= 3}
+        shared = meaningful & name_tokens
+        if len(meaningful) >= 2 and len(shared) >= 2 and len(shared) * 2 >= len(meaningful):
+            review = f"PARTIAL match ({len(shared)}/{len(meaningful)} words): {label}"
+        # A one-word entry that is a whole word of a longer name.
+        elif (len(sdn_tokens) == 1 and len(norm_sdn) >= 4
+              and norm_sdn not in _OFAC_STOPWORDS and norm_sdn in name_tokens):
+            review = f"PARTIAL match (one-word entry): {label}"
 
-    return False, ""
+    if review:
+        return False, review, "REVIEW"
+    return False, "", ""
 
 
 # ─── Document download + text extraction for name/address matching ──────────
@@ -2811,6 +3121,13 @@ def step_ingest(sheets_api, drive_api, config, scorecard_cfg, run_id, trigger_ty
             print(f"  ⚠️  Row {len(new_rows)+1}: {ts_warn}")
         if wm_before is None or (row_ts and row_ts > wm_before):
             new_rows.append(row)
+        elif src_name == "supabase" and row_ts and row_ts == wm_before and any(
+                c in col_map and col_map[c] < len(row) and str(row[col_map[c]]).strip()
+                for c in INBOUND_APP_ID_COLUMNS):
+            # Same second as the mark: the view keeps seconds only, so a second
+            # submission in that second was lost. It carries its own ID, so a
+            # row already processed is skipped below as a replay.
+            new_rows.append(row)
 
     print(f"  Total rows in sheet: {len(data_rows)}")
     print(f"  New rows since watermark: {len(new_rows)}")
@@ -2828,8 +3145,14 @@ def step_ingest(sheets_api, drive_api, config, scorecard_cfg, run_id, trigger_ty
     existing_app_timestamps = get_existing_app_timestamps(sheets_api, sheet_id)
     if existing_app_ids:
         print(f"  Idempotency check: {len(existing_app_ids)} apps already in Cleaned tab")
+    # The watermark's counter is never saved, so it restarted at 0 every run
+    # and a generated ID collided with one already in Cleaned, which was then
+    # skipped as a replay. Start after the highest ID already there (review,
+    # 2026-12-17).
+    base_seq = max(base_seq, _max_app_seq(existing_app_ids))
 
     ingest_errors = []
+    config.pop('_ingest_hold_ts', None)
     for i, row in enumerate(new_rows):
         # Adopt the ID the form showed the applicant, when it sends one.
         row_ts_for_id, _ = normalize_timestamp(
@@ -2976,6 +3299,11 @@ def step_ingest(sheets_api, drive_api, config, scorecard_cfg, run_id, trigger_ty
             err_msg = f"{app_id}: {type(e).__name__}: {str(e)}"
             ingest_errors.append(err_msg)
             print(f"  {app_id} | ERROR: {err_msg}")
+            # Keep the watermark before this row, so it is tried again next
+            # run; the ones after it that did land are skipped then as replays.
+            if row_ts_for_id and (not config.get('_ingest_hold_ts')
+                                  or row_ts_for_id < config['_ingest_hold_ts']):
+                config['_ingest_hold_ts'] = row_ts_for_id
             # Continue to next application — one bad row shouldn't kill the batch
 
     # Update watermark
@@ -3290,6 +3618,120 @@ def step_clean(applications, country_map, run_id):
 
 # ─── Step 3: CLASSIFY ──────────────────────────────────────────────────────
 
+# ─── P1 #7 region from the project's place (2026-12-17) ──────────────────────
+# The region came from B2 (where the organization is registered), so a US
+# nonprofit working in India counted as North America (7 cases), and
+# countries missing from region_mapping.json came out Unknown (6 cases).
+# Now: the countries named in E3 first, B2 as the fallback, "Multi" when E3
+# names several regions. The built-in tables only fill gaps in the mapping
+# files on the server; those files win where they have an entry.
+_COUNTRY_ALIASES = {
+    "united states": "US", "usa": "US", "canada": "CA", "mexico": "MX", "méxico": "MX",
+    "guatemala": "GT", "el salvador": "SV", "honduras": "HN", "nicaragua": "NI",
+    "costa rica": "CR", "panama": "PA", "panamá": "PA", "colombia": "CO",
+    "venezuela": "VE", "ecuador": "EC", "peru": "PE", "perú": "PE", "bolivia": "BO",
+    "brazil": "BR", "brasil": "BR", "paraguay": "PY", "uruguay": "UY",
+    "argentina": "AR", "chile": "CL", "cuba": "CU", "haiti": "HT", "haití": "HT",
+    "dominican republic": "DO", "república dominicana": "DO", "jamaica": "JM",
+    "nigeria": "NG", "ghana": "GH", "kenya": "KE", "uganda": "UG", "tanzania": "TZ",
+    "rwanda": "RW", "burundi": "BI", "ethiopia": "ET", "south africa": "ZA",
+    "malawi": "MW", "zambia": "ZM", "zimbabwe": "ZW", "mozambique": "MZ",
+    "namibia": "NA", "botswana": "BW", "sierra leone": "SL", "liberia": "LR",
+    "senegal": "SN", "cameroon": "CM", "benin": "BJ", "togo": "TG",
+    "côte d'ivoire": "CI", "cote d'ivoire": "CI", "ivory coast": "CI",
+    "democratic republic of the congo": "CD", "congo (drc)": "CD", "drc": "CD",
+    "congo": "CD", "somalia": "SO", "sudan": "SD", "south sudan": "SS",
+    "india": "IN", "pakistan": "PK", "bangladesh": "BD", "nepal": "NP",
+    "sri lanka": "LK", "afghanistan": "AF", "thailand": "TH", "vietnam": "VN",
+    "philippines": "PH", "indonesia": "ID", "malaysia": "MY", "myanmar": "MM",
+    "cambodia": "KH", "palestine": "PS", "palestina": "PS", "gaza": "PS",
+    "lebanon": "LB", "jordan": "JO", "egypt": "EG", "morocco": "MA",
+    "iran": "IR", "syria": "SY", "yemen": "YE", "turkey": "TR",
+    "ukraine": "UA", "spain": "ES", "united kingdom": "GB", "germany": "DE",
+}
+_REGION_FALLBACK = {
+    "US": "North America", "CA": "North America",
+    "CU": "Caribbean", "HT": "Caribbean", "DO": "Caribbean", "JM": "Caribbean",
+    "MX": "LATAM", "GT": "LATAM", "SV": "LATAM", "HN": "LATAM", "NI": "LATAM",
+    "CR": "LATAM", "PA": "LATAM", "CO": "LATAM", "VE": "LATAM", "EC": "LATAM",
+    "PE": "LATAM", "BO": "LATAM", "BR": "LATAM", "PY": "LATAM", "UY": "LATAM",
+    "AR": "LATAM", "CL": "LATAM",
+    "IN": "APAC", "PK": "APAC", "BD": "APAC", "NP": "APAC", "LK": "APAC",
+    "AF": "APAC", "TH": "APAC", "VN": "APAC", "PH": "APAC", "ID": "APAC",
+    "MY": "APAC", "MM": "APAC", "KH": "APAC",
+    "PS": "MENA", "LB": "MENA", "JO": "MENA", "EG": "MENA", "MA": "MENA",
+    "IR": "MENA", "SY": "MENA", "YE": "MENA", "TR": "MENA",
+    "UA": "Europe", "ES": "Europe", "GB": "Europe", "DE": "Europe",
+}
+for _iso in ("NG", "GH", "KE", "UG", "TZ", "RW", "BI", "ET", "ZA", "MW", "ZM", "ZW",
+             "MZ", "NA", "BW", "SL", "LR", "SN", "CM", "BJ", "TG", "CI", "CD", "SO",
+             "SD", "SS"):
+    _REGION_FALLBACK[_iso] = "Sub-Saharan Africa"
+_REGION_WORDS = {
+    "latin america": "LATAM", "latinoamérica": "LATAM", "latinoamerica": "LATAM",
+    "south america": "LATAM", "central america": "LATAM", "caribbean": "Caribbean",
+    "africa": "Sub-Saharan Africa", "áfrica": "Sub-Saharan Africa",
+    "southeast asia": "APAC", "south asia": "APAC", "asia": "APAC",
+}
+_MULTI_WORDS = re.compile(r"\b(worldwide|global|globally|countries|pa[ií]ses|online only)\b", re.I)
+
+
+def project_countries(text, country_map=None):
+    """ISO codes of the countries named in a free-text place (E3)."""
+    low = " " + (text or "").lower() + " "
+    found = []
+    names = dict(_COUNTRY_ALIASES)
+    for raw, info in (country_map or {}).items():
+        if isinstance(info, dict) and info.get("iso"):
+            names.setdefault(str(raw).lower(), info["iso"])
+    # longest names first, so "south africa" wins over "africa"
+    for name in sorted(names, key=len, reverse=True):
+        if re.search(r"(?<![\w])" + re.escape(name) + r"(?![\w])", low):
+            iso = names[name]
+            if iso not in found:
+                found.append(iso)
+            low = re.sub(r"(?<![\w])" + re.escape(name) + r"(?![\w])", " ", low)
+    return found
+
+
+def project_region(e3, b2_iso, b2_raw, iso_to_region, country_map=None):
+    """(region, iso_list, source). E3 first; B2 when E3 names no country."""
+    def reg(iso):
+        return iso_to_region.get(iso) or _REGION_FALLBACK.get(iso, "Unknown")
+    isos = project_countries(e3, country_map)
+    regions = {reg(i) for i in isos}
+    low = (e3 or "").lower()
+    word_regions = {r for w, r in _REGION_WORDS.items()
+                    if re.search(r"(?<![\w])" + re.escape(w) + r"(?![\w])", low)}
+    if isos:
+        allr = regions | word_regions
+        if len(allr) > 1 or (len(isos) > 1 and _MULTI_WORDS.search(e3 or "")):
+            return "Multi", isos, "E3"
+        return allr.pop(), isos, "E3"
+    if _MULTI_WORDS.search(e3 or "") and not word_regions:
+        return "Multi", [], "E3"
+    if len(word_regions) == 1:
+        return word_regions.pop(), [], "E3"
+    if len(word_regions) > 1:
+        return "Multi", [], "E3"
+    iso = b2_iso or (project_countries(b2_raw, country_map) or [""])[0]
+    return (reg(iso) if iso else "Unknown"), ([iso] if iso else []), "B2"
+
+
+# ─── P2 #11 dashboard rows (2026-12-17) ──────────────────────────────────────
+# Region rows the dashboard counts by name; anything else (Unknown, a region
+# the mapping file adds later) goes to the catch-all row, so each block adds
+# up to the total. EMEA was never produced, so its row now counts Multi.
+DASH_REGION_ROWS = ("LATAM", "Caribbean", "North America", "Multi", "APAC",
+                    "Sub-Saharan Africa", "MENA")
+DASH_LABELS = {
+    15: "LATAM", 16: "Caribbean", 17: "North America",
+    18: "Multi (several regions)", 19: "APAC", 20: "Sub-Saharan Africa",
+    21: "MENA", 22: "Unknown / other region",
+    23: "Green (final color)", 24: "Yellow (final color, incl. review holds)",
+    25: "Red (final color, incl. hard gates)",
+}
+
 def step_classify(applications, scorecard_cfg, country_map, region_map, run_id):
     """Classify applications: profile, pillar, region, renewal."""
     start_time = time.time()
@@ -3447,9 +3889,12 @@ def step_classify(applications, scorecard_cfg, country_map, region_map, run_id):
 
         # ── Region: E3 + B2 (B11 "countries where you operate" was removed) ──
         country_iso = app.get('cleaned', {}).get("B2_Country_ISO", "")
-        region = iso_to_region.get(country_iso, "Unknown")
+        region, project_isos, region_src = project_region(
+            f.get("E3", ""), country_iso, f.get("B2", ""), iso_to_region, country_map)
         classified["Region"] = region
         classified["Country_ISO"] = country_iso
+        classified["Project_Countries"] = ", ".join(project_isos)
+        classified["Region_Source"] = region_src
         classified["Project_Location"] = f.get("E3", "").strip()
 
         # ── Renewal ──
@@ -3566,6 +4011,364 @@ def step_classify(applications, scorecard_cfg, country_map, region_map, run_id):
 
 # ─── Step 4: FLAG FOR REVIEW ───────────────────────────────────────────────
 
+# ─── P1 review signals (2026-12-17) ─────────────────────────────────────────
+# Things the 2027 review (Marisa, 21 applications) found by hand and Eva did
+# not raise. Two kinds:
+#   SOFT_HOLD_FLAGS — a person must look before GREEN. They cap GREEN at
+#                     YELLOW; they never make an application RED.
+#   everything else here is information for the reviewer, shown in the
+#   Flags tab and the assessment doc, and changes no colour.
+# The answers the score reads, which every application must give. Not the
+# whole REQUIRED_FIELDS list: the 2027 batch predates I1 and K1-K5, and those
+# are checked by their own gates (child_protection_missing, disclosure_present).
+SCORED_REQUIRED = ["E1", "E4", "E5", "E6", "E7", "E8", "E10", "E11",
+                   "F2", "F3", "G1", "G2", "G7"]
+
+SOFT_HOLD_FLAGS = [
+    "grant_funded_sats", "participants_look_like_team", "high_risk_jurisdiction",
+    "prior_grant_discrepancy", "renewal_without_results", "documents_missing",
+    # Hypothetical cases (2026-12-17): each of these left a strong application
+    # GREEN. A budget that does not add up, impact measured in price or
+    # downloads, a list of named participants and random text all need a
+    # person before money is approved.
+    "budget_invalid", "bitcoin_rule_violation", "suspected_participant_identifiers",
+    "nonsense_random_chars",
+]
+P1_INFO_FLAGS = [
+    "participant_count_mismatch", "template_text", "measure_pillar_mismatch",
+    "partners_not_named", "for_profit_applicant", "same_person_multiple_apps",
+]
+
+# #5 — sats paid to participants with grant money. BITCOIN_RULE_KEYWORDS only
+# knew literal phrases like "sats distributed" and fired on 0 of 36.
+_SATS_BTC = r"(?:sats?|satoshis?|btc|bitcoin|lightning)"
+_SATS_GIVE = (r"(?:rewards?|incentives?|incentivos?|recompensas?|stipends?|estipendios?|"
+              r"bonus(?:es)?|bonos?|airdrops?|bount(?:y|ies)|giveaways?|regalos?|"
+              r"premios? en|first[- ]transaction|primera transacci[oó]n|"
+              r"subsid(?:y|ies|ios?))")
+_SATS_NEGATION = re.compile(
+    r"\b(?:without|no|not|never|sin|nunca|rather than|instead of|en lugar de|"
+    r"excluding|excluye\w*|exclud\w*|avoid\w*|evita\w*)\b[^.;:]{0,60}$")
+_SATS_FIELDS = ("E7", "E8", "E9", "E13", "G5", "G4", "E1", "E10", "F3")
+
+
+def grant_funded_sats(fields):
+    """Evidence snippets ('E13:incentives') when the grant pays participants
+    in sats: rewards, incentives, stipends, first-transaction sats. A negation
+    earlier in the same sentence ("without incentives") rules it out."""
+    hits = []
+    for fid in _SATS_FIELDS:
+        low = (fields.get(fid, "") or "").lower()
+        for m in re.finditer(_SATS_GIVE, low):
+            window = low[max(0, m.start() - 250):m.end() + 250]
+            if not re.search(r"\b" + _SATS_BTC + r"\b", window):
+                continue
+            sent_start = max(low.rfind(".", 0, m.start()), low.rfind(";", 0, m.start()),
+                             low.rfind("\n", 0, m.start())) + 1
+            if _SATS_NEGATION.search(low[sent_start:m.start()]):
+                continue
+            # "Incentives will not be paid from grant funds": the negation
+            # comes after the word (review, 2026-12-17).
+            after = re.split(r"[.;\n]", low[m.end():m.end() + 120], maxsplit=1)[0]
+            if re.search(r"\b(?:will not|won't|are not|is not|not be|no ser[aá]n?|no se|"
+                         r"nunca|never)\b", after):
+                continue
+            hits.append(f"{fid}:{m.group(0)}")
+    return hits
+
+
+# #6 — participants. The server's participant_count_mismatch compared E5 with
+# one number at a time, so "100 women and 100 youths" against E5 = 200 was a
+# mismatch (0010, 0012, 0019), and E5 = 4 (the team) passed.
+_PEOPLE_WORDS = (
+    r"(?:participants?|people|persons?|learners?|students?|women|men|youths?|"
+    r"youngsters?|merchants?|vendors?|traders?|farmers?|teachers?|families|"
+    r"households?|members?|graduates?|beneficiar(?:y|ies)|artisans?|"
+    r"entrepreneurs?|participantes?|personas?|mujeres|j[oó]venes|"
+    r"comerciantes?|estudiantes?|familias|miembros?|beneficiarios?|"
+    # Spanish and Portuguese words the form gets too (robustness tests,
+    # 2026-12-17): "25 famílias" and "40 vendedores" were not counted.
+    r"vendedor(?:es|as)?|agricultor(?:es|as)?|artesan(?:os|as)|"
+    r"emprendedor(?:es|as)|hogares|pessoas|mulheres|jovens|fam[ií]lias|"
+    r"estudantes|membros|benefici[aá]rios|empreendedor(?:es|as)|"
+    r"artes[aã]os|lojistas)")
+
+
+def participant_numbers(text):
+    """Numbers written just before a word for people: '200 women' -> [200]."""
+    out = []
+    pat = (r"\b(\d{1,3}(?:[,.]\d{3})+|\d+)\s+(?:[a-zA-Záéíóúñ-]+\s+){0,2}"
+           + _PEOPLE_WORDS + r"\b")
+    for m in re.finditer(pat, text or "", re.I):
+        raw = m.group(1)
+        n = int(re.sub(r"[,.]", "", raw))
+        # "In 2027 families will..." is a year; "2.000 comerciantes" is not
+        # (test_marisa_fixes, 2026-12-17: the separator was being ignored).
+        before = (text or "")[max(0, m.start() - 12):m.start()].lower()
+        is_year = (raw.isdigit() and 1900 <= n <= 2100
+                   and bool(re.search(r"\b(?:in|en|em|by|for|para|hasta|until|since|desde|"
+                                      r"de|of|del|year|año|ano)\s*$", before)))
+        if 1 < n < 1_000_000 and not is_year:
+            out.append(n)
+    return out
+
+
+def participant_checks(fields, e5_num):
+    """{flag: detail}. E5 of 5 or fewer reads like the team. E5 against the
+    people counted in E6/E7, parts summed first; flagged only when the text
+    counts 10 times more people than E5 (E5 = 4, text = 200)."""
+    out = {}
+    if not isinstance(e5_num, (int, float)) or e5_num <= 0:
+        return out
+    if e5_num <= 5:
+        out["participants_look_like_team"] = f"E5={e5_num:g}"
+    nums = participant_numbers(" ".join((fields.get(k, "") or "") for k in ("E6", "E7")))
+    if nums:
+        candidates = set(nums) | {sum(nums)}
+        if (not any(abs(c - e5_num) <= max(2, 0.1 * e5_num) for c in candidates)
+                and max(nums) >= 10 * e5_num):
+            out["participant_count_mismatch"] = f"E5={e5_num:g} vs text {sorted(nums)[:5]}"
+    return out
+
+
+# #8 — form text left in place: "[Add total savings...]", "[MILE]", "TBD",
+# "Debe incluirse". A lowercase list in brackets is an answer, not a template.
+_TEMPLATE_RE = re.compile(
+    r"\[(?:[A-Z][A-Z _/-]{1,30}|(?:describe|insert|add|include|name|list|explain|"
+    r"describir|describa|incluir|incluya|agregar|agregue|nombre|explique|escriba)"
+    r"[^\]]{0,80})\]|\bTBD\b|\bTBC\b|\bdebe incluirse\b|\blorem ipsum\b|"
+    r"\bplaceholder\b|\bXXX+\b", re.I)
+_TEMPLATE_VERB = re.compile(
+    r"\[(?:describe|insert|add|include|name|list|explain|describ|inclu|agreg|"
+    r"nombre|expli|escrib)", re.I)
+
+
+_NAME = r"[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,}\s+[A-ZÁÉÍÓÚÑ][a-záéíóúñ]{2,}"
+_NAME_LIST = re.compile(_NAME + r"(?:\s*(?:,|;|\by\b|\band\b|\be\b)\s*" + _NAME + r")+")
+
+
+def longest_name_list(text):
+    """The full names of the longest run of names separated only by commas,
+    semicolons or y/and/e."""
+    best = []
+    for m in _NAME_LIST.finditer(text or ""):
+        names = re.findall(_NAME, m.group(0))
+        if len(names) > len(best):
+            best = names
+    return best
+
+
+def template_only(text):
+    """True when an answer is only form text: once the template tokens are
+    taken out, fewer than three words are left."""
+    if not isinstance(text, str) or not _TEMPLATE_RE.search(text):
+        return False
+    rest = text
+    for m in list(_TEMPLATE_RE.finditer(text)):
+        tok = m.group(0)
+        if tok.startswith("[") and not (tok[1:-1].isupper() or _TEMPLATE_VERB.match(tok)):
+            continue
+        rest = rest.replace(tok, " ")
+    return len(re.findall(r"[^\W\d_]{2,}", rest)) < 3
+
+
+def scoring_fields(fields):
+    """The answers as the score reads them: template-only answers blanked."""
+    out = dict(fields or {})
+    for k, v in out.items():
+        if template_only(v):
+            out[k] = ""
+    return out
+
+
+def template_text(fields):
+    out = []
+    for fid, text in fields.items():
+        m = _TEMPLATE_RE.search(text if isinstance(text, str) else "")
+        if not m:
+            continue
+        tok = m.group(0)
+        if tok.startswith("[") and not (tok[1:-1].isupper() or _TEMPLATE_VERB.match(tok)):
+            continue
+        out.append(f"{fid}:{tok[:30]}")
+    return out
+
+
+# #9 — cross-checks the review did by hand.
+# Places a person must check before funding: OFAC comprehensive programs,
+# plus the ones the 2027 review named (Venezuela, Gaza).
+HIGH_RISK_JURISDICTIONS = {
+    "cuba": "Cuba", "iran": "Iran", "north korea": "North Korea", "dprk": "North Korea",
+    "corea del norte": "North Korea", "syria": "Syria", "siria": "Syria",
+    "crimea": "Crimea", "donetsk": "Donetsk", "luhansk": "Luhansk",
+    "venezuela": "Venezuela", "gaza": "Gaza", "palestine": "Palestine",
+    "palestina": "Palestine", "havana": "Cuba", "habana": "Cuba",
+    "pyongyang": "North Korea", "sevastopol": "Crimea", "lugansk": "Luhansk",
+    "damasco": "Syria", "damascus": "Syria", "teheran": "Iran", "tehran": "Iran",
+}
+MEASURE_PILLAR = {
+    "Skills": "Education", "Access": "Technology Adoption",
+    "Commerce": "Economic Empowerment", "Remittances": "Economic Empowerment",
+    "Recovery": "Economic Empowerment",
+}
+_NAME_STOP = {"bitcoin", "lightning", "network", "btc", "btcpay", "the", "our", "we",
+              "participants", "trained", "merchants", "local", "they", "this", "each",
+              "these", "those", "all", "new", "after", "through", "with", "in", "by"}
+
+
+def high_risk_jurisdictions(fields):
+    text = _ofac_norm(" ".join((fields.get(k, "") or "") for k in ("B2", "E3")))
+    return sorted({v for k, v in HIGH_RISK_JURISDICTIONS.items()
+                   if re.search(r"\b" + k + r"\b", text)})
+
+
+def prior_grant_discrepancy(fields):
+    """A3 says no prior grant, but F5/E1/H1 say Paystand funded them."""
+    if not (fields.get("A3", "") or "").strip().lower().startswith("no"):
+        return ""
+    for fid in ("F5", "E1", "H1"):
+        m = re.search(r".{0,80}\bpaystand\b.{0,80}", fields.get(fid, "") or "", re.I | re.S)
+        if m and re.search(r"grant|fund|support|beca|subven|apoy|financ", m.group(0), re.I):
+            lead = m.group(0)[:m.group(0).lower().find("paystand")]
+            if re.search(r"\b(never|not|no|nunca|jam[aá]s|sin|nenhum|without)\b", lead, re.I):
+                continue
+            return fid
+    return ""
+
+
+def renewal_without_results(fields, is_renewal):
+    """A renewal reports what the 2026 grant did; a plan in F2 is not that."""
+    if not is_renewal:
+        return ""
+    if f2_is_plan(fields.get("F2", "") or ""):
+        return "renewal with a plan in F2 instead of the 2026 baseline"
+    if not has_real_number(fields.get("F5", "") or "") and \
+            not has_real_number(fields.get("F2", "") or ""):
+        return "renewal with no figures in F2 or F5"
+    return ""
+
+
+def partners_not_named(fields):
+    """E8 talks about partners or merchants but names none of them."""
+    e8 = fields.get("E8", "") or ""
+    if not re.search(r"partner|merchant|cooperative|aliad|socio|comercio|tienda|"
+                     r"organi[sz]ation|organizaci", e8, re.I):
+        return False
+    for sent in re.split(r"(?<=[.!?:])\s+|\n", e8):
+        words = re.findall(r"[A-Za-zÁÉÍÓÚÑáéíóúñ][\w'.-]*", sent)
+        for w in words[1:]:
+            if w[0].isupper() and w.lower().strip(".") not in _NAME_STOP:
+                return False
+    return True
+
+
+def review_checks(app):
+    """P1 #5, #6, #8, #9 for one application -> (flags, details)."""
+    f = app.get("fields", {}) or {}
+    cleaned = app.get("cleaned", {}) or {}
+    classified = app.get("classified", {}) or {}
+    flags, detail = {}, []
+
+    sats = grant_funded_sats(f)
+    if sats:
+        flags["grant_funded_sats"] = "YES"
+        detail.append("grant_funded_sats:" + ",".join(sats[:3]))
+
+    for k, v in participant_checks(f, cleaned.get("E5_Participants_Num")).items():
+        flags[k] = "YES"
+        detail.append(f"{k}:{v}")
+
+    tmpl = template_text(f)
+    if tmpl:
+        flags["template_text"] = "YES"
+        detail.append("template_text:" + ",".join(tmpl[:3]))
+
+    risky = high_risk_jurisdictions(f)
+    if risky:
+        flags["high_risk_jurisdiction"] = "YES"
+        detail.append("high_risk_jurisdiction:" + ",".join(risky))
+
+    pg = prior_grant_discrepancy(f)
+    if pg:
+        flags["prior_grant_discrepancy"] = "YES"
+        detail.append(f"prior_grant_discrepancy:A3=No_but_{pg}_mentions_Paystand")
+
+    ren = renewal_without_results(f, classified.get("Is_Renewal") == "Yes")
+    if ren:
+        flags["renewal_without_results"] = "YES"
+        detail.append("renewal_without_results:" + ren.replace(" ", "_"))
+
+    f1 = f.get("F1", "")
+    pillar = classified.get("Pillar", "")
+    if f1 in MEASURE_PILLAR and pillar and MEASURE_PILLAR[f1] != pillar:
+        flags["measure_pillar_mismatch"] = "YES"
+        detail.append(f"measure_pillar_mismatch:F1={f1}({MEASURE_PILLAR[f1]})_vs_{pillar}")
+
+    if partners_not_named(f):
+        flags["partners_not_named"] = "YES"
+        detail.append("partners_not_named:E8")
+
+    if (f.get("A1b", "") or "").strip().lower().startswith("social enterprise or other company"):
+        flags["for_profit_applicant"] = "YES"
+        detail.append("for_profit_applicant:A1b")
+
+    return flags, detail
+
+
+def _person_key(text):
+    t = unicodedata.normalize("NFKD", str(text or "").lower())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    return " ".join(sorted(re.findall(r"[a-z]{2,}", t)))
+
+
+def same_person_checks(apps):
+    """{app_id: [other app_ids]} when the legal representative (B3) or the
+    contact email is the same in two applications (0009 and 0012)."""
+    by_key = {}
+    for a in apps:
+        f = a.get("fields", {}) or {}
+        c = a.get("cleaned", {}) or {}
+        keys = set()
+        rep = _person_key(f.get("B3", ""))
+        if len(rep.split()) >= 2:
+            keys.add("rep:" + rep)
+        for e in (c.get("D1_Email_Extracted"), c.get("D3_Email_Extracted")):
+            if e:
+                keys.add("mail:" + str(e).strip().lower())
+        for k in keys:
+            by_key.setdefault(k, set()).add(a.get("app_id", ""))
+    out = {}
+    for ids in by_key.values():
+        if len(ids) > 1:
+            for i in ids:
+                out.setdefault(i, set()).update(ids - {i})
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def documents_missing(flags, fields):
+    """#10: 'verify documents' holds only when a document is missing or could
+    not be read — not on every name or address difference (address_mismatch
+    fired on 25 of 36 and Marisa released it)."""
+    # missing_nonprofit_proof stays a visible soft flag with no hold, as the
+    # scorecard parameters already say (test_form_options, section 7).
+    if flags.get("documents_not_stored") == "YES":
+        return True
+    if flags.get("name_mismatch") == "PENDING" or flags.get("address_mismatch") == "PENDING":
+        return True
+    # Marisa released the ADDRESS difference (0019), not the legal NAME one
+    # (review, 2026-12-17).
+    if flags.get("name_mismatch") == "YES":
+        return True
+    return False
+
+
+P1_FIXES = ("grant_funded_sats", "participant_checks", "template_text",
+            "cross_checks", "soft_holds", "e9_other_only", "es_mitigation_shape")
+
+
+P0_FIXES = ("ofac_whole_words", "stage_current_evidence", "no_dates_as_quantity", "es_pt_terms")
+
+
 def step_flag(applications, run_id, drive_api=None):
     """Apply quality and compliance flags."""
     start_time = time.time()
@@ -3592,7 +4395,7 @@ def step_flag(applications, run_id, drive_api=None):
         # Random characters
         for field_id in list(QUESTION_MAP.keys()):
             text = f.get(field_id, "")
-            if has_consecutive_consonants(text):
+            if has_consecutive_consonants(text) or looks_like_random_words(text):
                 flags["nonsense_random_chars"] = "YES"
                 flags_detail.append(f"random_chars:{field_id}")
                 break  # One flag is enough
@@ -3660,8 +4463,11 @@ def step_flag(applications, run_id, drive_api=None):
             try:
                 if predicate(f, profile_for_req) and not f.get(cond_field, "").strip():
                     empty_required.append(f"{cond_field}(cond)")
-            except Exception:
-                pass
+            except Exception as e:
+                # Say that the check could not run instead of skipping it
+                # silently; it does not change the colour by itself.
+                flags_detail.append(
+                    f"cond_required_check_error:{cond_field}:{type(e).__name__}")
 
         # Measurement fields are required of everyone; a renewal may skip F5
         # under the short route (decision 4, config-driven).
@@ -3708,7 +4514,7 @@ def step_flag(applications, run_id, drive_api=None):
             f.get("E7", "") or "", f.get("E9", "") or "",
             f.get("F1", "") or "", f.get("F2", "") or "", f.get("F3", "") or "",
         ]).lower()
-        btc_hits = [k for k in BITCOIN_RULE_KEYWORDS if k in btc_rule_corpus]
+        btc_hits = bitcoin_rule_hits(btc_rule_corpus)
         if btc_hits:
             flags["bitcoin_rule_violation"] = "YES"
             flags_detail.append(f"bitcoin_rule:{','.join(btc_hits[:3])}")
@@ -3738,8 +4544,12 @@ def step_flag(applications, run_id, drive_api=None):
             roster_corpus = " ".join(
                 (f.get(fid, "") or "") for fid, _ in PARAGRAPH_FIELDS
             )
-            # three or more Capitalised Name pairs in one field reads as a list
-            name_pairs = re.findall(r'\b[A-Z][a-z]{2,}\s+[A-Z][a-z]{2,}\b', roster_corpus)
+            # A list of five or more full names in a row ("Ana Gomez, Beto
+            # Ruiz y ...") reads as a roster. Counting every Capitalised pair
+            # anywhere, as before, flagged almost every application: project
+            # titles, places and partner names are written that way too
+            # (2027 batch: 30 of 36; the longest real list was 3 names).
+            name_pairs = longest_name_list(roster_corpus)
             id_numbers = re.findall(r'\b\d{8,}\b', roster_corpus)
             if len(name_pairs) >= 5 or len(id_numbers) >= 3:
                 flags["suspected_participant_identifiers"] = "YES"
@@ -3887,18 +4697,29 @@ def step_flag(applications, run_id, drive_api=None):
 
         try:
             sdn_entries, sdn_meta = download_ofac_sdn()
+            if not sdn_entries:
+                # An empty list (an error page, a cut download) screens nobody.
+                raise RuntimeError("OFAC SDN list is empty")
 
             # Check org name (B1)
-            org_match, org_detail = check_ofac(b1_for_ofac, sdn_entries)
+            org_match, org_detail, org_level = check_ofac(b1_for_ofac, sdn_entries)
             # Check legal representative name (B3)
-            rep_match, rep_detail = check_ofac(b3_legal_rep, sdn_entries)
+            rep_match, rep_detail, rep_level = check_ofac(b3_legal_rep, sdn_entries)
 
-            if org_match:
+            if org_level == "YES":
                 flags["ofac_flag"] = "YES"
                 flags_detail.append(f"ofac_org_match: {org_detail}")
-            elif rep_match:
+            elif rep_level == "YES":
                 flags["ofac_flag"] = "YES"
                 flags_detail.append(f"ofac_rep_match: {rep_detail}")
+            elif org_level == "REVIEW" or rep_level == "REVIEW":
+                # Partial match: a person checks it. Not a hard gate (only
+                # "YES" is), but step_score holds the semáforo at YELLOW.
+                flags["ofac_flag"] = "REVIEW"
+                if org_level == "REVIEW":
+                    flags_detail.append(f"ofac_org_review: {org_detail}")
+                if rep_level == "REVIEW":
+                    flags_detail.append(f"ofac_rep_review: {rep_detail}")
             # If no match, ofac_flag stays empty (clean)
 
             # Store SDN metadata for process log (only from first app)
@@ -3913,11 +4734,19 @@ def step_flag(applications, run_id, drive_api=None):
 
         # Renewal discrepancy
         a3 = f.get("A3", "").strip().lower()
-        if a3 == "yes":
+        if a3.startswith("yes") or a3.startswith("sí") or a3.startswith("si"):
             renewal_status = app.get('classified', {}).get("Renewal_Validated", "")
             if renewal_status == "PENDING":
                 flags["renewal_discrepancy"] = "PENDING"
                 flags_detail.append("renewal_validation_pending")
+
+        # P1 review signals (#5, #6, #8, #9) and the document hold (#10)
+        p1_flags, p1_detail = review_checks(app)
+        flags.update(p1_flags)
+        flags_detail.extend(p1_detail)
+        if documents_missing(flags, f):
+            flags["documents_missing"] = "YES"
+            flags_detail.append("documents_missing:verify_documents")
 
         # Build flag row
         all_flag_keys = [
@@ -3934,6 +4763,11 @@ def step_flag(applications, run_id, drive_api=None):
             "bitcoin_rule_violation", "budget_invalid", "high_dependency",
             "suspected_participant_identifiers",
             "missing_legal_name", "documents_not_stored",
+            # P1 2026-12-17: soft holds, then information only
+            "grant_funded_sats", "participants_look_like_team", "high_risk_jurisdiction",
+            "prior_grant_discrepancy", "renewal_without_results", "documents_missing",
+            "participant_count_mismatch", "template_text", "measure_pillar_mismatch",
+            "partners_not_named", "for_profit_applicant", "same_person_multiple_apps",
         ]
         # Any flag raised that is still not listed is counted too, rather than
         # dropped: a new check must not be invisible because this list was not
@@ -3952,7 +4786,9 @@ def step_flag(applications, run_id, drive_api=None):
         for fk in all_flag_keys:
             val = flags.get(fk, "")
             flag_row[fk] = val
-            if val == "YES":
+            # A partial or unchecked OFAC result needs a person too, so it
+            # counts as a flag (not a critical one).
+            if val == "YES" or (fk == "ofac_flag" and val in ("REVIEW", "PENDING")):
                 flag_count += 1
                 if fk in critical_flags:
                     critical_count += 1
@@ -3973,6 +4809,19 @@ def step_flag(applications, run_id, drive_api=None):
         app['flags_detail'] = [f"flag_error:{type(e).__name__}"]
         flagged_apps.append(app)
 
+    # Same person in two applications (#9): needs the whole batch.
+    same_person = same_person_checks(flagged_apps)
+    for app in flagged_apps:
+        others = same_person.get(app.get("app_id", ""))
+        if others and isinstance(app.get("flags"), dict) and "same_person_multiple_apps" in app["flags"]:
+            app["flags"]["same_person_multiple_apps"] = "YES"
+            note = "same_person_multiple_apps:" + ",".join(others)
+            app["flags"]["Flags_Detail"] = "; ".join(
+                x for x in (app["flags"].get("Flags_Detail", ""), note) if x)
+            app.setdefault("flags_detail", []).append(note)
+            app["flags"]["Flags_Count"] = app["flags"].get("Flags_Count", 0) + 1
+            app["flags"]["Has_Flags"] = "YES"
+
     # Save flagged data
     run_dir = RUNS_DIR / run_id
     with open(run_dir / "flagged.json", 'w') as f:
@@ -3983,6 +4832,21 @@ def step_flag(applications, run_id, drive_api=None):
 
     print(f"  Flagged: {total_flagged}/{len(flagged_apps)}")
     print(f"  Duration: {duration}s")
+
+    # When the documents of nearly the whole batch could not be read, the
+    # cause is the run (config, network, credentials), not the applications:
+    # every one would sit at yellow with "verify documents". Say so in the
+    # step log instead of letting it look like 36 separate problems.
+    doc_pending = sum(
+        1 for a in flagged_apps
+        if a['flags'].get('name_mismatch') == 'PENDING'
+        or a['flags'].get('documents_not_stored') == 'YES')
+    if len(flagged_apps) >= 3 and doc_pending >= 0.8 * len(flagged_apps):
+        msg = (f"documents unreadable for {doc_pending}/{len(flagged_apps)} "
+               "applications: check the document config and credentials "
+               "before trusting the colours")
+        print(f"  \u26a0\ufe0f  {msg}")
+        flag_errors.append(msg)
 
     errors_str = "; ".join(flag_errors) if flag_errors else ""
     step_status = "success" if not flag_errors else "partial"
@@ -4032,23 +4896,68 @@ _MITIGATION_TERMS = [
     "mitigate", "mitigation", "reduce", "prevent", "contingency", "backup",
     "fallback", "address", "manage", "monitor", "train", "we will",
     "plan to", "mitigar", "reducir", "prevenir", "plan de",
+    # P0 #4 español y portugués (2026-12-17). Antes, quien respondía en
+    # español podía sacar 0 aunque escribiera riesgo y mitigación.
+    "mitigaremos", "mitigación", "mitigacion", "para evitar", "evitaremos",
+    "haremos", "vamos a", "lo abordaremos", "abordar", "acompañamiento",
+    "acompanamiento", "capacitaremos", "reforzaremos", "respaldo", "contingencia",
+    "reduzir", "prevenir", "vamos", "faremos", "plano de", "contingência",
+    "acompanhamento", "mitigação", "mitigacao",
 ]
+
+# P0 #4 follow-up: the shape "if X happens, we do Y" in Spanish and English,
+# and impersonal future mitigations ("se hará una consulta", "se ofrece una
+# beca"). 0016 wrote four risks with mitigations and scored 0 for mitigation.
+_MITIGATION_SHAPE = re.compile(
+    r"\b(?:si|if|en caso de(?: que)?|in case|caso)\b[^.]{3,120},\s*[^.]{0,40}\b"
+    r"(?:we|our|the team|se|el equipo|haremos|vamos|nós|nos|vamos)\b|"
+    r"\bse (?:har[aá]|har[aá]n|ofrece|ofrecer[aá]|convierte|convertir[aá]|"
+    r"realizar[aá]|reporta|reportar[aá]|evitar[aá]|capacitar[aá])\b", re.I)
 
 _RISK_TERMS = [
     "risk", "challenge", "barrier", "obstacle", "delay", "shortfall",
     "turnover", "volatility", "connectivity", "literacy", "resistance",
     "riesgo", "desafio", "desafío", "obstaculo", "obstáculo", "retraso",
+    # P0 #4
+    "baja adopción", "baja adopcion", "dificultad", "problema", "falta de",
+    "volatilidad", "conectividad", "inseguridad", "resistencia", "desconfianza",
+    "abandono", "deserción", "desercion", "rotación", "rotacion",
+    "risco", "dificuldade", "atraso", "obstáculo", "volatilidade",
+    "conectividade", "resistência", "desconfiança", "falta de",
 ]
 
 _CONTINUITY_WHO = [
     "we", "our team", "the community", "local", "partner", "cooperative",
     "staff", "volunteer", "leaders", "municipality", "comunidad", "equipo",
+    # P0 #4
+    "nosotros", "nuestro equipo", "socios", "aliados", "voluntari", "líderes",
+    "lideres", "municipio", "cooperativa", "comerciantes",
+    "nós", "nossa equipe", "comunidade", "parceiros", "voluntári", "lideranças",
+    # Hypothetical cases (2026-12-17): "a associação mantém o suporte".
+    "association", "asociación", "asociacion", "associação", "associacao",
+    "prefeitura", "município", "feirantes",
 ]
+
+# A named organization or group followed by what it will keep doing:
+# "ISA mantendrá la sede", "Los mentores podrán cobrar", "X will keep running".
+_CONTINUITY_WHO_SHAPE = re.compile(
+    r"\b(?:[A-Z][\w.&-]{1,}|los mentores|las mentoras|los participantes|"
+    r"las participantes|los comerciantes)\s+(?:mantendr[aá]n?|seguir[aá]n?|"
+    r"continuar[aá]n?|sostendr[aá]n?|asumir[aá]n?|podr[aá]n? cobrar|"
+    r"will (?:keep|continue|maintain|sustain|run|fund|host|cover))\b")
 
 _CONTINUITY_RESOURCE = [
     "revenue", "income", "fee", "membership", "donation", "funder", "grant",
     "sales", "budget", "fund", "sponsor", "self-sustaining", "ingreso",
     "cuota", "donacion", "donación", "venta", "fondo",
+    # P0 #4
+    "ingresos", "cuotas", "donaciones", "patrocin", "presupuesto",
+    "financiamiento", "financiación", "financiacion", "recursos propios",
+    "autosostenible", "membresía", "membresia",
+    "receita", "renda", "doações", "doacoes", "patrocínio", "orçamento",
+    "financiamento", "fundo", "mensalidade",
+    # "uma taxa mínima", "un aporte", "a tarifa" (hypothetical cases, 2026-12-17)
+    "taxa", "tarifa", "aporte", "contribui", "vendas", "cota",
 ]
 
 _AFFECTED_GROUP_TERMS = [
@@ -4056,23 +4965,68 @@ _AFFECTED_GROUP_TERMS = [
     "merchants", "workers", "migrants", "refugees", "unbanked", "families",
     "teachers", "entrepreneurs", "elderly", "indigenous", "dalit",
     "mujeres", "jovenes", "jóvenes", "niños", "agricultores", "familias",
+    # A group named in Spanish or Portuguese, or as vendors, traders,
+    # households and the like, used to score only because "men" matched
+    # inside "payment" or "implementation". With whole-word matching these
+    # words have to be on the list themselves (2026-12-17).
+    "vendors", "traders", "artisans", "shopkeepers", "small business",
+    "business owners", "households", "mothers", "residents", "seniors",
+    "retirees", "fishers", "fishermen", "drivers", "low-income", "low income",
+    "rural", "informal", "smallholder",
+    "comerciantes", "vendedor", "artesan", "madres", "hogares", "campesin",
+    "pescador", "adultos mayores", "migrantes", "emprendedor", "estudiantes",
+    "trabajador", "indígena", "indigena", "productores", "tenderos",
+    "mulheres", "jovens", "famílias", "agricultores", "artesã", "idosos",
+    "trabalhador", "empreendedor", "produtores", "moradores",
 ]
 
 _FINANCIAL_TERMS = [
     "bitcoin", "btc", "lightning", "wallet", "payment", "remittance",
     "savings", "credit", "bank", "cash", "fee", "cost", "income",
     "bitcoin", "pago", "remesa", "ahorro", "banco",
+    # Spanish and Portuguese money words (hypothetical cases, 2026-12-17): a
+    # barrier written as "comisiones altas por cobrar con tarjeta" or "taxas
+    # altas no cartão" scored as having no financial side.
+    "comisi", "tarjeta", "bancari", "ingreso",
+    "dinero", "efectivo", "crédito", "credito", "préstamo", "prestamo", "costo",
+    "cobrar", "cobro", "billetera", "taxa", "cartão", "cartao", "bancári", "dinheiro",
+    "poupança", "poupanca", "renda", "pagamento", "remessa", "empréstimo",
+    "emprestimo", "custo", "carteira",
 ]
+
+
+# Terms that only count as a whole word (an "s" may follow). As plain
+# substrings they matched almost everything: "men" sits inside "women",
+# "payment" and "government", "we" inside "were" and "between", "fee" inside
+# "coffee" and "feedback", "list" inside "listen" and "specialist".
+_WHOLE_WORD_TERMS = {"we", "men", "fee", "list", "btc", "coop"}
+_TERM_RE_CACHE = {}
+
+
+def _term_re(term):
+    """A term matches at the start of a word, so "earn" no longer matches
+    "learn", "shop" no longer matches "workshop" and "credit" no longer
+    matches "accredited", while plurals and endings ("payments", "ahorros",
+    "translat-ed") still count."""
+    rx = _TERM_RE_CACHE.get(term)
+    if rx is None:
+        t = term.lower()
+        if t in _WHOLE_WORD_TERMS:
+            rx = re.compile(r"(?<!\w)" + re.escape(t) + r"s?(?!\w)")
+        else:
+            rx = re.compile(r"(?<!\w)" + re.escape(t))
+        _TERM_RE_CACHE[term] = rx
+    return rx
 
 
 def _has_any(text, terms):
     low = (text or "").lower()
-    return any(t in low for t in terms)
+    return any(_term_re(t).search(low) for t in terms)
 
 
 def _count_any(text, terms):
     low = (text or "").lower()
-    return sum(1 for t in terms if t in low)
+    return sum(1 for t in terms if _term_re(t).search(low))
 
 
 def step_score(applications, scorecard_cfg, run_id):
@@ -4128,7 +5082,11 @@ def step_score(applications, scorecard_cfg, run_id):
 
     for app in applications:
       try:
-        f = app['fields']
+        # Template text earns no points (plan #8): an answer that is only an
+        # instruction in brackets, "TBD" or "Debe incluirse" is scored as
+        # empty. A real answer with a leftover bracket keeps its points; the
+        # flag still shows it.
+        f = scoring_fields(app['fields'])
         cleaned = app.get('cleaned', {})
         classified = app.get('classified', {})
         profile = classified.get("Profile", "Establecida")
@@ -4214,7 +5172,13 @@ def step_score(applications, scorecard_cfg, run_id):
             opp_bits.append("E8 adequately described (2pts)")
         else:
             opp_bits.append("E8 too short (0pts)")
-        if e9:
+        e9_uses = [u.strip() for u in re.split(r"[;,]", e9) if u.strip()]
+        if e9_uses and all(u.lower().startswith("other") for u in e9_uses):
+            # P1 #9 (2026-12-17): "Other" alone names no Bitcoin use the
+            # methodology recognizes (0024 had only translation work).
+            opp_pts += 1
+            opp_bits.append("E9 only 'Other': no listed Bitcoin use (1pt)")
+        elif e9:
             opp_pts += 3
             opp_bits.append(f"E9 Bitcoin use selected: {e9[:40]} (3pts)")
         else:
@@ -4234,11 +5198,16 @@ def step_score(applications, scorecard_cfg, run_id):
         # 2a. Primary result — E7 (8)
         has_qty = cleaned.get("E7_Has_Quantity") == "YES"
         has_when = cleaned.get("E7_Has_Date") == "YES"
-        pr_pts = (4 if has_qty else 0) + (4 if has_when else 0)
+        # P0 #3: people taught or items published are outputs, not the
+        # economic result the methodology asks for: half the quantity credit.
+        is_output = e7_is_output(f.get("E7", ""))
+        qty_pts = (2 if is_output else 4) if has_qty else 0
+        pr_pts = qty_pts + (4 if has_when else 0)
         mr_pts += pr_pts
         mr_reasons.append(
-            f"E7 formula: quantity={'yes' if has_qty else 'no'} "
-            f"({4 if has_qty else 0}pts), date={'yes' if has_when else 'no'} "
+            f"E7 formula: quantity={'yes' if has_qty else 'no'}"
+            f"{' (output, not an economic result)' if (has_qty and is_output) else ''} "
+            f"({qty_pts}pts), date={'yes' if has_when else 'no'} "
             f"({4 if has_when else 0}pts)"
         )
 
@@ -4246,10 +5215,12 @@ def step_score(applications, scorecard_cfg, run_id):
         #     Inicial may answer with a collection plan instead of a value and
         #     still receive full marks (methodology note for Iván).
         f2 = (f.get("F2", "") or "").strip()
-        f2_has_num = bool(re.search(r'\d', f2))
-        f2_has_plan = _has_any(f2, ["will collect", "plan to collect", "baseline will",
-                                    "we will measure", "survey in", "recolectar",
-                                    "levantar", "plan de"])
+        # P0 #3: "Plan: ... in the first quarter of 2027" is a plan, not a
+        # value, even though it holds digits. Years and dates do not count.
+        f2_has_plan = f2_is_plan(f2) or _has_any(f2, [
+            "will collect", "plan to collect", "baseline will",
+            "we will measure", "survey in", "recolectar", "levantar", "plan de"])
+        f2_has_num = (not f2_is_plan(f2)) and has_real_number(_strip_form_date(f2))
         if f2_has_num:
             bl_pts = 7
             bl_why = "value present (7pts)"
@@ -4371,8 +5342,9 @@ def step_score(applications, scorecard_cfg, run_id):
                             and "before" not in a3_raw.lower())
         has_prior_history = is_prior or declares_renewal
 
-        f5_has_numbers = bool(f5 and re.search(r'\d', f5))
-        j1_has_numbers = bool(has_prior_history and j1 and re.search(r'\d', j1))
+        # P0 #3: a year ("since 2019") is not a result with numbers.
+        f5_has_numbers = bool(f5 and has_real_number(f5))
+        j1_has_numbers = bool(has_prior_history and j1 and has_real_number(j1))
 
         exp_bits = []
         if f5_has_numbers or j1_has_numbers:
@@ -4436,7 +5408,7 @@ def step_score(applications, scorecard_cfg, run_id):
             risk_bits.append("concrete risk named (2pts)")
         else:
             risk_bits.append("no identifiable risk (0pts)")
-        if _has_any(e11, _MITIGATION_TERMS):
+        if _has_any(e11, _MITIGATION_TERMS) or _MITIGATION_SHAPE.search(e11):
             risk_pts += 2
             risk_bits.append("mitigation described (2pts)")
         else:
@@ -4458,7 +5430,12 @@ def step_score(applications, scorecard_cfg, run_id):
             w for w in re.split(r'[,;/]', e6)
             if w.strip() and w.strip().lower() not in GENERIC_BENEFICIARY_TERMS
         ]
-        if len(specific) >= 2 and count_words(e6) >= MIN_PARAGRAPH_WORDS:
+        # A list of named participants is not evidence and must not earn
+        # points (decision 3, 2026-11-10); before, each name counted as a
+        # "specific" and the list scored higher (hypothetical cases, 2026-12-17).
+        if (app.get("flags") or {}).get("suspected_participant_identifiers") == "YES":
+            part_bits.append("E6 looks like a participant list: not counted (0pts)")
+        elif len(specific) >= 2 and count_words(e6) >= MIN_PARAGRAPH_WORDS:
             part_pts += 2
             part_bits.append(f"E6 selection and relationship described ({len(specific)} specifics) (2pts)")
         elif e6:
@@ -4577,7 +5554,7 @@ def step_score(applications, scorecard_cfg, run_id):
             cont_bits.append("what continues is described (4pts)")
         else:
             cont_bits.append("too short to describe what continues (0pts)")
-        if _has_any(g7, _CONTINUITY_WHO):
+        if _has_any(g7, _CONTINUITY_WHO) or _CONTINUITY_WHO_SHAPE.search(g7):
             cont_pts += 3
             cont_bits.append("who sustains it is named (3pts)")
         else:
@@ -4645,13 +5622,42 @@ def step_score(applications, scorecard_cfg, run_id):
         # A hard gate holds the semáforo RED until a person releases it; the
         # score-based colour stays next to it so the reviewer sees both.
         app_flags = app.get("flags")
+        gates = [g for g in HARD_GATE_FLAGS if app_flags.get(g) == "YES"] if app_flags else []
+        # Soft holds: something a person must check before GREEN, but not a
+        # reason for RED. A partial OFAC match is one (P0 #1). A check that did
+        # not run is one too: before 2026-12-17 a failed OFAC download or a
+        # failed FLAG step let a high score through as GREEN.
+        soft = []
         if app_flags is None:
-            gates = []
-            score_row["Semaforo_Hold"] = "flags not evaluated"
+            soft.append("flags_not_evaluated")
         else:
-            gates = [g for g in HARD_GATE_FLAGS if app_flags.get(g) == "YES"]
-            score_row["Semaforo_Hold"] = ", ".join(gates)
-        score_row["Semaforo"] = "RED" if gates else by_score
+            if "flag_error" in str(app_flags.get("Flags_Detail", "")):
+                soft.append("flags_error")
+            if app_flags.get("ofac_flag") == "REVIEW":
+                soft.append("ofac_review")
+            elif app_flags.get("ofac_flag") == "PENDING":
+                soft.append("ofac_not_checked")
+            soft += [k for k in SOFT_HOLD_FLAGS if app_flags.get(k) == "YES"]
+        # A required answer that is empty, or only template text, needs a
+        # person even when the rest scores GREEN: before, an empty problem
+        # statement (E4) still reached 90 (hypothetical cases, 2026-12-17).
+        # nonsense_empty_required cannot be the signal: the conditional C1
+        # document sets it on almost every application.
+        missing = [k for k in SCORED_REQUIRED if not str(f.get(k, "") or "").strip()]
+        if missing:
+            soft.append("required_answer_missing:" + "/".join(missing[:4]))
+        if gates:
+            score_row["Semaforo"] = "RED"
+        elif soft and by_score == "GREEN":
+            score_row["Semaforo"] = "YELLOW"
+        else:
+            score_row["Semaforo"] = by_score
+        # Show every hold, whatever the colour: under 90/70 most apps are
+        # yellow by score, and a review hold that is not shown is not checked.
+        hold = ", ".join(gates)
+        if soft:
+            hold = (hold + "; " if hold else "") + "review: " + ", ".join(soft)
+        score_row["Semaforo_Hold"] = hold
 
         notes = [f"4 criteria scored deterministically. Total {total_score}/{max_available}."]
         if max_available != 100:
@@ -4928,7 +5934,7 @@ TAB_COLUMNS = {
         "Grantee_ID", "Grantee_Match_Status", "2026_Grantee_Match", "Registry_2026_Amount",
         "Registry_Total_Awarded", "Registry_Prior_Apps", "Renewal_Validated",
         "Seguimiento_2027_Status", "Seguimiento_2027_Tipo", "Seguimiento_2027_Owner",
-        "Project_Type", "Project_Type_Method",
+        "Project_Type", "Project_Type_Method", "Project_Countries", "Region_Source",
     ],
     TAB_FLAGS: [
         "App_ID", "Timestamp", "nonsense_repeated_text", "nonsense_random_chars",
@@ -4938,7 +5944,13 @@ TAB_COLUMNS = {
         "duplicate_application", "renewal_discrepancy", "eligibility_incomplete",
         "child_protection_missing", "disclosure_present", "bitcoin_rule_violation",
         "budget_invalid", "high_dependency", "suspected_participant_identifiers",
-        "missing_legal_name", "documents_not_stored", "Has_Flags", "Flags_Count",
+        "missing_legal_name", "documents_not_stored",
+        # P1 review checks (2026-12-17); sync_sheet_headers.py adds them to row 1
+        "grant_funded_sats", "participants_look_like_team", "participant_count_mismatch",
+        "template_text", "high_risk_jurisdiction", "prior_grant_discrepancy",
+        "renewal_without_results", "measure_pillar_mismatch", "partners_not_named",
+        "for_profit_applicant", "same_person_multiple_apps", "documents_missing",
+        "Has_Flags", "Flags_Count",
         "Critical_Flags_Count", "Flags_Detail",
     ],
     TAB_SCORE: [
@@ -5148,6 +6160,16 @@ def step_write(sheets_api, applications, package_rows, config, run_id, all_logs,
                     keys.append(key)
         if keys:
             missing_cols[tab_name] = keys
+    # A tab that could not be prepared (no headers, read error) used to leave
+    # the other tabs written: half an application in the sheet, and on the
+    # re-run the written tabs got the same rows again. Write all or none.
+    prep_failed = [e for e in data_errors if e.endswith(": prep") or e.endswith(": no headers")]
+    if prep_failed and tab_write_list:
+        print(f"  ✗ {len(prep_failed)} tab(s) could not be prepared; nothing written "
+              "to the result tabs, so no application is left half-written.")
+        write_errors.append("partial_write_prevented: " + ", ".join(prep_failed))
+        tab_write_list = []
+
     if missing_cols:
         for tab_name, keys in missing_cols.items():
             msg = (f"missing_result_columns: '{tab_name}' lacks {len(keys)} column(s): "
@@ -5168,9 +6190,13 @@ def step_write(sheets_api, applications, package_rows, config, run_id, all_logs,
             print(f"  [{tab_name}] Wrote {len(values)} rows (row {start_row})")
         print(f"  [ATOMIC] {success_count}/{len(tab_write_list)} tabs written successfully")
 
-    # Update Dashboard
+    # Update Dashboard: from every application in the result tabs, not only
+    # this run's batch. A 30-minute cron run with 2 new applications used to
+    # leave "Total applications received: 2".
     try:
-        update_dashboard(sheets_api, sheet_id, applications, run_id)
+        update_dashboard(sheets_api, sheet_id,
+                         portfolio_for_dashboard(sheets_api, sheet_id, applications),
+                         run_id)
     except Exception as e:
         print(f"  [Dashboard] ERROR: {type(e).__name__}: {e}")
         write_errors.append(f"Dashboard: {type(e).__name__}: {str(e)[:100]}")
@@ -5227,7 +6253,15 @@ def step_write(sheets_api, applications, package_rows, config, run_id, all_logs,
     elif applications:
         wm = load_watermark(env)
         last_app = applications[-1]
-        wm['last_timestamp'] = last_app['timestamp']
+        hold_ts = config.get('_ingest_hold_ts')
+        if hold_ts:
+            before = [a['timestamp'] for a in applications if a.get('timestamp') and a['timestamp'] < hold_ts]
+            new_ts = max(before) if before else wm.get('last_timestamp')
+            print(f"  Watermark held before a row that failed in ingest: {hold_ts}")
+            write_errors.append("watermark held back: a row failed in ingest")
+        else:
+            new_ts = last_app['timestamp']
+        wm['last_timestamp'] = new_ts
         wm['last_run_id'] = run_id
         save_watermark(env, wm)
         print(f"  Watermark updated ({env}): {wm['last_timestamp']}")
@@ -5248,6 +6282,51 @@ def step_write(sheets_api, applications, package_rows, config, run_id, all_logs,
 
 
 @with_retry
+def portfolio_for_dashboard(sheets_api, spreadsheet_id, applications):
+    """All applications for the Dashboard: the rows already in Classified,
+    Flags and Scorecard, one per App_ID (the last row wins, so re-runs and
+    Form Responses copies count once), with this run's batch on top. Falls
+    back to the batch alone if the tabs cannot be read."""
+    merged = {}
+    try:
+        for tab, key in ((TAB_CLASSIFY, "classified"), (TAB_FLAGS, "flags"),
+                         (TAB_SCORE, "score")):
+            rows = read_sheet(sheets_api, spreadsheet_id, tab) or []
+            if len(rows) < 2:
+                continue
+            head = [str(h).strip() for h in rows[0]]
+            idcol = next((i for i, h in enumerate(head) if h.lower() == "app_id"), None)
+            if idcol is None:
+                continue
+            for r in rows[1:]:
+                if idcol >= len(r) or not str(r[idcol]).startswith("APP-"):
+                    continue
+                d = {h: (r[i] if i < len(r) else "") for i, h in enumerate(head)}
+                merged.setdefault(r[idcol], {})[key] = d
+    except Exception as e:
+        print(f"  [Dashboard] could not read result tabs ({type(e).__name__}); "
+              "using this run's batch only")
+        merged = {}
+    for app in applications:
+        aid = app.get("app_id") or (app.get("classified") or {}).get("App_ID")
+        if not aid:
+            aid = f"_batch_{id(app)}"
+        entry = merged.setdefault(aid, {})
+        for key in ("classified", "flags", "score"):
+            if app.get(key):
+                entry[key] = app[key]
+    out = []
+    for aid, entry in merged.items():
+        fl = dict(entry.get("flags") or {})
+        try:
+            fl["Critical_Flags_Count"] = int(float(fl.get("Critical_Flags_Count") or 0))
+        except (TypeError, ValueError):
+            fl["Critical_Flags_Count"] = 0
+        out.append({"app_id": aid, "classified": entry.get("classified") or {},
+                    "flags": fl, "score": entry.get("score") or {}})
+    return out
+
+
 def update_dashboard(sheets_api, spreadsheet_id, applications, run_id):
     """Update the Dashboard tab with portfolio metrics."""
     print(f"  [Dashboard] Calculating metrics...")
@@ -5321,11 +6400,11 @@ def update_dashboard(sheets_api, spreadsheet_id, applications, run_id):
         15: regions.get("LATAM", 0),
         16: regions.get("Caribbean", 0),
         17: regions.get("North America", 0),
-        18: regions.get("EMEA", 0),
+        18: regions.get("Multi", 0),
         19: regions.get("APAC", 0),
         20: regions.get("Sub-Saharan Africa", 0),
         21: regions.get("MENA", 0),
-        # row 22 is blank
+        22: sum(n for r, n in regions.items() if r not in DASH_REGION_ROWS),
         23: semaforos.get("GREEN", 0),   # stored as words; counted emoji until 2026-11-13
         24: semaforos.get("YELLOW", 0),
         25: semaforos.get("RED", 0),
@@ -5347,6 +6426,15 @@ def update_dashboard(sheets_api, spreadsheet_id, applications, run_id):
         values.append({
             "range": f"'{TAB_DASH}'!B{row_num}",
             "values": [[str(value) if value is not None else ""]]
+        })
+    # P2 #11: the labels in column A said "Yellow (50-69)" and "Red (<50)",
+    # but the counts are by final color, holds included, so a 72 held for
+    # review counted as yellow under a "50-69" label. Write the labels with
+    # the numbers so they can't drift apart again.
+    for row_offset, label in DASH_LABELS.items():
+        values.append({
+            "range": f"'{TAB_DASH}'!A{row_offset + 1}",
+            "values": [[label]],
         })
 
     # Batch update — use data[] format per Sheets API
@@ -5535,6 +6623,20 @@ def run_pipeline(args):
         try:
             result = step_write(sheets_api, applications, package_rows, config, run_id, all_logs, trigger_type, triggered_by)
             all_logs.append(result['log'])
+            # Eva's results for the dashboard's Export CSV (eva_results.py).
+            # Off unless ingest.supabase.publish_results is true; never raises.
+            try:
+                import eva_results
+                pub = eva_results.publish(applications, config, run_id, (scorecard_cfg or {}).get("_version", ""))
+            except Exception as e:
+                pub = {"status": "error", "sent": 0, "error": f"{type(e).__name__}: {e}"}
+            if pub["status"] == "ok":
+                print(f"  Supabase eva_results: {pub['sent']} filas")
+            elif pub["status"] == "error":
+                print(f"  ⚠️ Supabase eva_results no se pudo escribir: {pub['error']}")
+                all_logs.append({"step": 7, "step_name": "PUBLISH", "status": "error",
+                    "apps_in": len(applications), "apps_out": 0, "errors": pub["error"],
+                    "warnings": "la hoja sí quedó escrita", "duration_seconds": 0})
         except Exception as e:
             pipeline_failed = True
             pipeline_error_msg = f"Step 7 (WRITE) failed: {type(e).__name__}: {str(e)}"
@@ -5590,8 +6692,20 @@ if __name__ == '__main__':
                         help='Which environment to use (default: test)')
     parser.add_argument('--trigger-type', default='manual', help='How this run was triggered')
     parser.add_argument('--triggered-by', default='eva', help='Who triggered this run')
+    parser.add_argument('--publish-results-from-sheet', action='store_true',
+                        help='Copy the results already in the sheet to Supabase eva_results (needs ingest.supabase.publish_results)')
 
     args = parser.parse_args()
+
+    if args.publish_results_from_sheet:
+        import eva_results
+        _cfg = load_config()
+        _cfg['active'] = _cfg[args.environment]
+        _cfg['active_env'] = args.environment
+        _res = eva_results.backfill(get_sheets_service(), _cfg, args.run_id or generate_run_id(),
+                                    load_scorecard_config().get("_version", ""), TAB_SCORE, TAB_FLAGS)
+        print(f"eva_results: {_res}")
+        sys.exit(0 if _res["status"] in ("ok", "skipped") else 1)
 
     if not args.run_all and not args.step:
         parser.print_help()

@@ -46,6 +46,6 @@ One personal code per person, kept in the Edge Function secret `ADMIN_CODES`:
 `node tests/admin.test.mjs` (access logic, drafts shape), `node tests/function-source.test.mjs` (the function source imports every shared helper it uses). `node tests/admin-dashboard.js <payload.json> <dir>` (browser: login, list, search, filters, detail, hostile text, CSV, 390 px) and `node tests/admin-drafts.js <payload.json> <snapshot.json> <dir>` (Drafts tab, old and new drafts, an old server without the drafts route), with the site served on :8099.
 
 ## Limits and next steps
-- The dashboard shows what the applicants answered. Eva's result (score, traffic light, flags) lives in the intake Google Sheet; showing it here needs a read path from Eva's pipeline (not built).
+- The dashboard shows what the applicants answered. Export CSV also adds Eva's result per application (colour, score, colour by score, hard gates, review holds, info notes, date, scorecard version) from table `eva_results`, which Eva's pipeline fills after it writes the Google Sheet (setting `ingest.supabase.publish_results`). Columns stay empty for applications Eva has not scored.
 - Above ~1000 applications the list needs paging (the API caps at 1000).
 - Access by code is simple and revocable. If the team grows, move to Supabase Auth with an allow-list of emails.

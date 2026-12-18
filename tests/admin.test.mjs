@@ -14,8 +14,24 @@ assert.equal(await findViewer([], "abcdefghijklmnop", sha), null);
 const f = groupFiles([{ application_id: "A", question: "C1" }, { application_id: "A", question: "C2" }, { application_id: "B", question: "C1" }]);
 assert.equal(f.A.length, 2);
 const s = shapeApplication({ application_id: "A", answers: { B1: "x" }, finalized_at: "t", secret_hash: "no" }, [{ question: "C1", file_name: "a.pdf", size_bytes: 3, mime_type: "application/pdf", storage_path: "A/C1-a.pdf" }]);
-assert.deepEqual(Object.keys(s).sort(), ["answers", "application_id", "created_at", "files", "finalized_at", "profile", "route"]);
+assert.deepEqual(Object.keys(s).sort(), ["answers", "application_id", "created_at", "eva", "files", "finalized_at", "profile", "route"]);
+assert.equal(s.eva, null);                                                 // not scored by Eva yet
 assert.equal(s.files[0].storage_path, undefined);                            // storage paths never leave the server
+// Eva's results (table eva_results) — invented values
+import { shapeEva, groupEva } from "../supabase/functions/_shared/admin.js";
+const ev = shapeEva({ application_id: "A", run_id: "internal-run", scored_at: "2026-12-18T10:00:00Z", scorecard_version: "v3", total_score: "91.5",
+  score_max_available: 100, color: "YELLOW", color_by_score: "GREEN", hard_gates: "", review_holds: "ofac_review", info_notes: "template_text" });
+assert.deepEqual(ev, { scored_at: "2026-12-18T10:00:00Z", version: "v3", score: 91.5, max: 100, color: "YELLOW", color_by_score: "GREEN",
+  hard_gates: "", review_holds: "ofac_review", info_notes: "template_text" });
+assert.equal(JSON.stringify(ev).includes("internal-run"), false);           // run_id stays on the server
+assert.equal(shapeEva(null), null); assert.equal(shapeEva("x"), null);
+const weird = shapeEva({ color: "PURPLE", color_by_score: "PENDING", total_score: "abc", hard_gates: null });
+assert.deepEqual([weird.color, weird.color_by_score, weird.score, weird.hard_gates], [null, "PENDING", null, ""]);
+assert.equal(shapeEva({ total_score: 0 }).score, 0);                         // zero is a score, not "missing"
+const ge = groupEva([{ application_id: "A", color: "RED" }, { color: "GREEN" }, null]);
+assert.deepEqual(Object.keys(ge), ["A"]);
+const withEva = shapeApplication({ application_id: "A", answers: {} }, [], { application_id: "A", color: "RED", hard_gates: "ofac_flag" });
+assert.equal(withEva.eva.color, "RED"); assert.equal(withEva.eva.hard_gates, "ofac_flag");
 console.log("admin: ok");
 
 // drafts

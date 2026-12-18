@@ -53,17 +53,28 @@ def _key(sb):
         return None
 
 
+HARD_GATES = {"ofac_flag", "eligibility_incomplete", "child_protection_missing",
+              "disclosure_present", "missing_legal_name"}
+
+
 def split_hold(hold):
-    """'ofac_flag; review: a, b:E4/F2' -> (['ofac_flag'], ['a', 'b:E4/F2'])."""
+    """
+    Semaforo_Hold -> (hard gates, review holds), classified by code, not by
+    position: 'ofac_flag; review: a, b:E4/F2' -> (['ofac_flag'], ['a', 'b:E4/F2']).
+    The live server also writes labels such as 'verify documents: address_mismatch'
+    and bare soft codes such as 'address_mismatch'; only the five hard-gate codes
+    count as hard gates, everything else is a review hold.
+    """
     gates, review = [], []
     for part in str(hold or "").split(";"):
         part = part.strip()
-        if not part:
-            continue
         if part.startswith("review:"):
-            review += [x.strip() for x in part[len("review:"):].split(",") if x.strip()]
-        else:
-            gates += [x.strip() for x in part.split(",") if x.strip()]
+            part = part[len("review:"):]
+        for item in (x.strip() for x in part.split(",")):
+            if not item:
+                continue
+            code = item.split(":")[-1].strip() if not item.startswith("required_answer_missing") else item
+            (gates if code in HARD_GATES else review).append(item)
     return gates, review
 
 

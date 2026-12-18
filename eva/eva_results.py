@@ -12,7 +12,7 @@ touching the rest of the pipeline:
 
 Only codes and numbers go out (colour, score, flag names), never applicant
 text. Off unless intake_sheets_config.json has
-ingest.supabase.publish_results = true. Never raises into the pipeline: the
+ingest.supabase.publish_results = true, and only on production runs. Never raises into the pipeline: the
 sheet is already written when it runs.
 """
 import json
@@ -38,8 +38,11 @@ def _supabase_cfg(config):
 
 
 def enabled(config):
+    """Only production runs write: a TEST run reads the same Supabase, and its
+    results must not replace what the team sees in the dashboard."""
     ing, sb = _supabase_cfg(config)
-    return (ing.get("source") or "sheets").lower() == "supabase" and sb.get("publish_results") is True
+    return ((ing.get("source") or "sheets").lower() == "supabase" and sb.get("publish_results") is True
+            and (config or {}).get("active_env") == "production")
 
 
 def _key(sb):
@@ -198,6 +201,7 @@ if __name__ == "__main__":
     import intake_pipeline as ip
     cfg = ip.load_config()
     cfg["active"] = cfg[a.environment]
+    cfg["active_env"] = a.environment
     res = backfill(ip.get_sheets_service(), cfg, "backfill-" + datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S"),
                    (ip.load_scorecard_config() or {}).get("_version", ""))
     print(f"eva_results: {res}")

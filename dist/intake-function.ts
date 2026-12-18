@@ -668,7 +668,7 @@ async function findViewer(codes, provided, sha256) {
 }
 
 // One application as the dashboard needs it. `files` rows come from application_files.
-function shapeApplication(row, files) {
+function shapeApplication(row, files, eva) {
   return {
     application_id: row.application_id,
     finalized_at: row.finalized_at,
@@ -677,7 +677,34 @@ function shapeApplication(row, files) {
     route: row.route || null,
     answers: row.answers || {},
     files: (files || []).map((f) => ({ question: f.question, name: f.file_name, size: f.size_bytes, type: f.mime_type })),
+    eva: shapeEva(eva),
   };
+}
+
+// Eva's result for one application (table eva_results), or null when Eva has not scored it yet.
+// Only these fields leave the server; run_id is internal.
+const EVA_COLORS = ["GREEN", "YELLOW", "RED", "PENDING"];
+function shapeEva(r) {
+  if (!r || typeof r !== "object") return null;
+  const num = (v) => (v === null || v === undefined || v === "" || isNaN(Number(v)) ? null : Number(v));
+  const color = EVA_COLORS.includes(r.color) ? r.color : null;
+  return {
+    scored_at: r.scored_at || null,
+    version: r.scorecard_version || null,
+    score: num(r.total_score),
+    max: num(r.score_max_available),
+    color,
+    color_by_score: EVA_COLORS.includes(r.color_by_score) ? r.color_by_score : null,
+    hard_gates: String(r.hard_gates || ""),
+    review_holds: String(r.review_holds || ""),
+    info_notes: String(r.info_notes || ""),
+  };
+}
+
+function groupEva(rows) {
+  const by = {};
+  for (const r of rows || []) if (r && r.application_id) by[r.application_id] = r;
+  return by;
 }
 
 function groupFiles(rows) {
@@ -913,7 +940,13 @@ async function adminList(req: Request) {
     ? await db.from("application_files").select("application_id, question, file_name, size_bytes, mime_type").in("application_id", ids)
     : { data: [] };
   const by = groupFiles(files || []);
-  return json(req, 200, { viewer: a.who, applications: (apps || []).map((x) => shapeApplication(x, by[x.application_id])) });
+  // Eva's results. If the table is not there yet (migration not applied) the list still loads, without them.
+  const { data: evaRows, error: evaErr } = ids.length
+    ? await db.from("eva_results").select("application_id, scored_at, scorecard_version, total_score, score_max_available, color, color_by_score, hard_gates, review_holds, info_notes").in("application_id", ids)
+    : { data: [], error: null };
+  if (evaErr) console.log("eva_results not readable: " + evaErr.message);
+  const eva = groupEva(evaErr ? [] : evaRows || []);
+  return json(req, 200, { viewer: a.who, applications: (apps || []).map((x) => shapeApplication(x, by[x.application_id], eva[x.application_id])) });
 }
 
 async function adminDrafts(req: Request) {

@@ -123,8 +123,10 @@
     }
   },
   "semaphore": {
-    "green": 70,
-    "yellow": 50,
+    "_note": "P2 #12, 2026-12-17: recalibrated after the P0/P1 scoring fixes against the 21 applications Marisa reviewed, keeping the 15 unreviewed as a control. 70/50 matched 13 of 21 and left 15 of 36 green; 90/70 matches 16 of 21 and leaves 5 of 36 green (control: 1 green, 9 yellow, 5 red). 89/73 matches 17 of 21, but its yellow line sits between two applications one point apart (73 and 72), so it is fitted to this batch and was not chosen. Check again after the first 2027 review round.",
+    "_previous": {"green": 70, "yellow": 50},
+    "green": 90,
+    "yellow": 70,
     "red": 0
   },
   "dependency_ratio": {
@@ -139,8 +141,9 @@
     "_blocked": "cycle median does not exist until applications arrive — see median_seed",
     "full_marks_multiple": 1.5,
     "half_marks_multiple": 3.0,
-    "median_seed": null,
-    "defer_if_no_median": true
+    "median_seed": 183.33,
+    "defer_if_no_median": true,
+    "_median_seed_note": "2027 cycle median of G2/E5 over the 36 applications (2026-12-17, P1 #6). Fixed so the same application gets the same points in every run; the batch median moved between 21 and 15 values."
   },
   "team_capacity_points": {
     "1": 5,

@@ -14,7 +14,7 @@ import "../_shared/window-shim.js";   // must stay before questions.js
 import "../_shared/questions.js";      // bundled as a module, so it ships with the deploy
 import { cleanAnswers, validate } from "../_shared/validate.js";
 import { isEmail, loadDraft, normalizeCode, saveDraft } from "../_shared/drafts.js";
-import { findViewer, groupFiles, MAX_APPS, MAX_DRAFTS, parseCodes, shapeApplication, shapeDraft } from "../_shared/admin.js";
+import { findViewer, groupEva, groupFiles, MAX_APPS, MAX_DRAFTS, parseCodes, shapeApplication, shapeDraft } from "../_shared/admin.js";
 
 const BUCKET = "applications";
 // deno-lint-ignore no-explicit-any
@@ -210,7 +210,13 @@ async function adminList(req: Request) {
     ? await db.from("application_files").select("application_id, question, file_name, size_bytes, mime_type").in("application_id", ids)
     : { data: [] };
   const by = groupFiles(files || []);
-  return json(req, 200, { viewer: a.who, applications: (apps || []).map((x) => shapeApplication(x, by[x.application_id])) });
+  // Eva's results. If the table is not there yet (migration not applied) the list still loads, without them.
+  const { data: evaRows, error: evaErr } = ids.length
+    ? await db.from("eva_results").select("application_id, scored_at, scorecard_version, total_score, score_max_available, color, color_by_score, hard_gates, review_holds, info_notes").in("application_id", ids)
+    : { data: [], error: null };
+  if (evaErr) console.log("eva_results not readable: " + evaErr.message);
+  const eva = groupEva(evaErr ? [] : evaRows || []);
+  return json(req, 200, { viewer: a.who, applications: (apps || []).map((x) => shapeApplication(x, by[x.application_id], eva[x.application_id])) });
 }
 
 async function adminDrafts(req: Request) {
